@@ -906,6 +906,12 @@ public class PaymentController : ControllerBase { ... }
 Group controllers into modules with one attribute: standardized route, one Scalar/OpenAPI tag per module
 and `[ApiController]` behavior included.
 
+`[ApiModule]` derives from `[ApiController]`, so a module controller needs no `[ApiController]` of its own. The
+AV0014 analyzer of Asp.Versioning ("Add [ApiController] to the controller or assembly") only recognizes the exact
+attribute: the package ships a suppressor (`RKDSCALAR0001`) that removes AV0014 wherever an attribute derived from
+`[ApiController]` (such as `[ApiModule]`) is on the controller, on a base class or on the assembly. It stays where the
+API behavior is really missing.
+
 ```csharp
 [ApiModule("billing")]          // api/v1/billing/invoices — tag "billing"
 [ApiVersion("1.0")]
@@ -1396,7 +1402,12 @@ builder.AddRkdScalar()
 
 # Securing Endpoints
 
-With more than one scheme, ASP.NET Core has no default scheme, so endpoints name them:
+With one Rkd.Scalar scheme (`WithBearerAuth`, `WithBasicAuth` or `WithApiKeyAuth`), it is the default scheme, and a
+plain `[Authorize]` uses it. This is also true when the application registers schemes of its own for its own
+policies (`AddAuthentication().AddScheme(...)` with `policy.AddAuthenticationSchemes("Own")`). A default chosen by the
+application (`AddAuthentication("scheme")`) is never replaced.
+
+With more than one Rkd.Scalar scheme, there is no default scheme, so endpoints name them:
 
 ```csharp
 [Authorize(AuthenticationSchemes = RkdScalarAuthenticationSchemes.All)]   // "Bearer,Basic,ApiKey"
@@ -1412,6 +1423,11 @@ builder.AddRkdScalar()
 
 app.MapGet("/orders", () => ...).RequireAuthorization();
 ```
+
+Without one of the two, an endpoint whose policy names no scheme answers 500 on every request ("No
+authenticationScheme was specified, and there was no DefaultChallengeScheme found"), even with valid credentials. The
+application still starts, and Rkd.Scalar logs a warning (category `Rkd.Scalar.Authentication`) naming those endpoints,
+the registered schemes and the fix.
 
 ## Per-operation security in the documentation
 

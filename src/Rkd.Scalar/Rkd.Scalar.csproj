@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
 
     <PackageId>Rkd.Scalar</PackageId>
-    <Version>2.12.1</Version>
+    <Version>2.13.0</Version>
     <Authors>Rodrigo Kmiecik</Authors>
     <Company>rkd.com.br</Company>
     <Product>Rkd.Scalar</Product>
@@ -36,7 +36,7 @@
 
     <!-- Fails the pack if the public API breaks compared with the last published version. -->
     <EnablePackageValidation>true</EnablePackageValidation>
-    <PackageValidationBaselineVersion>2.12.0</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion>2.12.1</PackageValidationBaselineVersion>
 
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
     <IncludeSymbols>true</IncludeSymbols>
@@ -63,6 +63,15 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Rkd.Scalar.Tests" />
+  </ItemGroup>
+
+  <!--
+    Roslyn components of the package (Rkd.Scalar.Analyzers): built first, never a reference nor a dependency of the
+    package, shipped in analyzers/dotnet/cs so every project that references Rkd.Scalar gets them.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="..\Rkd.Scalar.Analyzers\Rkd.Scalar.Analyzers.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
+    <None Include="..\Rkd.Scalar.Analyzers\bin\$(Configuration)\netstandard2.0\Rkd.Scalar.Analyzers.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
   </ItemGroup>
 
   <ItemGroup>
