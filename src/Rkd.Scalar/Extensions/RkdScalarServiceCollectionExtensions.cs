@@ -1,9 +1,11 @@
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ApplicationModels;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 using Rkd.Scalar;
 using Rkd.Scalar.Infrastructure;
 using Rkd.Scalar.Modules;
@@ -55,6 +57,10 @@ namespace Microsoft.Extensions.DependencyInjection
             // (WithRouteValidation): while the controllers are built and, for the rest, once the pipeline is built.
             services.TryAddEnumerable(ServiceDescriptor.Transient<IApplicationModelProvider, RouteValidationApplicationModelProvider>());
             services.AddTransient<IStartupFilter, RouteValidationStartupFilter>();
+
+            // The only Rkd.Scalar scheme is the default when the application chose none, also when it registers schemes
+            // of its own (DefaultSchemePostConfigure); without it, a plain [Authorize] would answer 500.
+            services.TryAddEnumerable(ServiceDescriptor.Singleton<IPostConfigureOptions<AuthenticationOptions>, DefaultSchemePostConfigure>());
 
             return new RkdScalarBuilder(services, configuration, registry);
         }

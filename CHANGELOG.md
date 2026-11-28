@@ -4,6 +4,44 @@ All notable changes to this project are documented here.
 The project follows [Semantic Versioning](https://semver.org/): public APIs are never
 removed or changed in a breaking way within a major version (enforced by package validation).
 
+## 2.13.0
+
+### Fixed
+
+- **The only Rkd.Scalar scheme is the default scheme, also next to schemes of the application.**
+  - `WithBearerAuth`, `WithBasicAuth` and `WithApiKeyAuth` did not set a default scheme. A plain `[Authorize]` only
+    worked because ASP.NET Core adopts the only registered scheme as the default by itself.
+  - As soon as the application registered a scheme of its own (e.g. `AddAuthentication().AddScheme(...)` for a policy
+    that names it), there was no default any more. Every plain `[Authorize]` then answered 500 ("No
+    authenticationScheme was specified, and there was no DefaultChallengeScheme found"), even with a valid token, and
+    nothing said so at startup.
+  - Now, when the application sets no default (`DefaultScheme`, `DefaultAuthenticateScheme`, `DefaultChallengeScheme`
+    all unset) and exactly one Rkd.Scalar scheme is enabled, that scheme becomes `DefaultScheme`.
+  - A default chosen by the application, or by `WithDefaultAuthenticationScheme`, is never touched.
+  - Applications with one Rkd.Scalar scheme and nothing else behave as before.
+- **No more AV0014 on `[ApiModule]` controllers.** The analyzer of Asp.Versioning ("Add [ApiController] to the
+  controller or assembly") compares the attribute by its exact name. Every `[ApiModule]` controller got the warning,
+  although `[ApiModule]` derives from `[ApiController]` and ASP.NET Core and API versioning treat it as one.
+  - The package now ships a diagnostic suppressor (`RKDSCALAR0001`, in `analyzers/dotnet/cs`). It suppresses AV0014
+    where an attribute implementing `IApiBehaviorMetadata` is on the controller, on a base class or on the assembly,
+    which is the same rule as at run time.
+  - The warning stays on controllers without the API behavior.
+
+### Added
+
+- **Endpoints that need a missing default scheme are reported at startup.** This covers a policy that names no scheme
+  (a plain `[Authorize]`, `RequireAuthorization()`, the fallback policy) when there is no default challenge scheme,
+  typically two Rkd.Scalar schemes without `WithDefaultAuthenticationScheme`.
+  - Rkd.Scalar logs one warning (category `Rkd.Scalar.Authentication`). It names those endpoints, the registered
+    schemes and the fix: `WithDefaultAuthenticationScheme()`, `AddAuthentication("scheme")`, or naming the schemes in
+    the policy.
+  - It never stops the startup: the other endpoints of those applications work and keep working.
+
+### Changed
+
+- No public API added, changed or removed. All packages published as 2.13.0. Package validation compares every package
+  with 2.12.1.
+
 ## 2.12.1
 
 ### Changed

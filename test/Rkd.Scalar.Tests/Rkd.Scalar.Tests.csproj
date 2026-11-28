@@ -26,13 +26,32 @@
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
     <PackageReference Include="xunit.v3" Version="4.0.3" />
+    <!-- The suppressor tests run the AV0014 analyzer of Asp.Versioning (same version as Rkd.Scalar) on a sample compilation. -->
+    <PackageReference Include="Asp.Versioning.Http" Version="10.2.3" GeneratePathProperty="true" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Rkd.Scalar\Rkd.Scalar.csproj" />
+    <ProjectReference Include="..\..\src\Rkd.Scalar.Analyzers\Rkd.Scalar.Analyzers.csproj" />
     <ProjectReference Include="..\..\src\Rkd.Scalar.HttpLogging.Postgres\Rkd.Scalar.HttpLogging.Postgres.csproj" />
     <ProjectReference Include="..\..\src\Rkd.Scalar.HttpLogging.SqlServer\Rkd.Scalar.HttpLogging.SqlServer.csproj" />
     <ProjectReference Include="..\..\src\Rkd.Scalar.FluentValidation\Rkd.Scalar.FluentValidation.csproj" />
+  </ItemGroup>
+
+  <!--
+    The Roslyn components also run on this project, as on a consumer of the package: the [ApiModule] controllers of the
+    tests build without AV0014.
+  -->
+  <ItemGroup>
+    <Analyzer Include="..\..\src\Rkd.Scalar.Analyzers\bin\$(Configuration)\netstandard2.0\Rkd.Scalar.Analyzers.dll" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>AspVersioningApiAnalyzers</_Parameter1>
+      <_Parameter2>$(PkgAsp_Versioning_Http)/analyzers/dotnet/cs/Asp.Versioning.Api.Analyzers.dll</_Parameter2>
+    </AssemblyAttribute>
   </ItemGroup>
 
   <ItemGroup>

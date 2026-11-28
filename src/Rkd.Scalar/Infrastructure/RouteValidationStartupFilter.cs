@@ -9,7 +9,9 @@ namespace Rkd.Scalar.Infrastructure
     /// <c>UseRkdScalar</c> is called and whatever <c>RkdScalar:Enabled</c> says.
     /// <list type="bullet">
     /// <item>the late half of <see cref="RouteTemplateValidation"/> (invalid attribute routes);</item>
-    /// <item>the endpoints of the application under the paths of the documentation (<see cref="ReservedRouteGuard"/>), as warnings.</item>
+    /// <item>the endpoints of the application under the paths of the documentation (<see cref="ReservedRouteGuard"/>), as warnings;</item>
+    /// <item>the endpoints whose authorization needs a default authentication scheme that does not exist
+    /// (<see cref="AuthenticationDefaultGuard"/>), as a warning.</item>
     /// </list>
     /// </summary>
     internal sealed class RouteValidationStartupFilter(ScalarFeatureRegistry registry) : IStartupFilter
@@ -39,6 +41,7 @@ namespace Rkd.Scalar.Infrastructure
                 }
 
                 ReservedRouteGuard.WarnAboutEndpointsUnderTheDocumentation(app.ApplicationServices, registry.DocumentationPaths);
+                AuthenticationDefaultGuard.WarnAboutEndpointsWithoutDefaultScheme(app.ApplicationServices);
             };
     }
 }
