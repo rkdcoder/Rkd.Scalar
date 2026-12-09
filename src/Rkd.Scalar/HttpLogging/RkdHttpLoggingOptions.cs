@@ -32,6 +32,23 @@ namespace Rkd.Scalar
         /// <summary>How long the queued entries may take to be written when the application stops. Defaults to 5 seconds.</summary>
         public TimeSpan ShutdownTimeout { get; set; } = TimeSpan.FromSeconds(5);
 
+        /// <summary>
+        /// How long a sink that failed is left alone before it gets entries again, so a destination that is down is not
+        /// hit (and waited for) on every batch. Doubles on each consecutive failure, up to <see cref="MaxFailurePause"/>.
+        /// While every sink is paused, the entries wait in the queue (up to <see cref="QueueCapacity"/>) and are written
+        /// when the destination comes back. <see cref="TimeSpan.Zero"/> turns the pause off. Defaults to 30 seconds.
+        /// </summary>
+        public TimeSpan FailurePause { get; set; } = TimeSpan.FromSeconds(30);
+
+        /// <summary>Longest pause of a sink that keeps failing (see <see cref="FailurePause"/>). Defaults to 5 minutes.</summary>
+        public TimeSpan MaxFailurePause { get; set; } = TimeSpan.FromMinutes(5);
+
+        /// <summary>
+        /// Wait before the one new attempt after a transient failure of a sink (a database error marked transient, a
+        /// timeout). Defaults to 1 second.
+        /// </summary>
+        public TimeSpan TransientRetryDelay { get; set; } = TimeSpan.FromSeconds(1);
+
         /// <summary>Maximum bytes kept of each request and response body. Defaults to 32 KB.</summary>
         public int MaxBodyBytes { get; set; } = 32 * 1024;
 
@@ -169,6 +186,10 @@ namespace Rkd.Scalar
 
             if (ShutdownTimeout < TimeSpan.Zero)
                 throw new InvalidOperationException("HttpLogging: 'ShutdownTimeout' cannot be negative.");
+
+            if (FailurePause < TimeSpan.Zero || MaxFailurePause < TimeSpan.Zero || TransientRetryDelay < TimeSpan.Zero)
+                throw new InvalidOperationException(
+                    "HttpLogging: 'FailurePause', 'MaxFailurePause' and 'TransientRetryDelay' cannot be negative.");
         }
     }
 }

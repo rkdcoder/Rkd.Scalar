@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Rkd.Scalar.Features;
 using Rkd.Scalar.Infrastructure;
 using Rkd.Scalar.Security.Configuration;
@@ -279,6 +280,125 @@ namespace Rkd.Scalar
 
             // First startup filter: the logging middleware wraps everything else, problem details included.
             Services.Insert(0, ServiceDescriptor.Transient<Microsoft.AspNetCore.Hosting.IStartupFilter, HttpLogging.HttpLoggingStartupFilter>());
+
+            return options;
+        }
+
+        #endregion
+
+        #region Application logging
+
+        /// <summary>
+        /// Writes the application logs (<c>ILogger</c>: errors with their exceptions, warnings) to the registered
+        /// <see cref="IAppLogSink"/>s — a database, a file, a queue — with the <c>traceId</c> of the request that was
+        /// running, the same of the HTTP log and of the problem details responses. Entries go to a bounded in-memory
+        /// queue and are written in batches by a background service; credentials are redacted. The options are bound
+        /// from the <c>AppLogging</c> configuration section when it exists.
+        /// </summary>
+        /// <param name="configure">Changes to the options (applied after the configuration section).</param>
+        /// <returns>The current <see cref="RkdScalarBuilder"/> instance.</returns>
+        /// <remarks>
+        /// Writes <see cref="RkdAppLoggingOptions.MinimumLevel"/> (Warning) and above; the logging filters of the
+        /// provider <c>RkdDatabase</c> restrict further per category. While running, it also captures the exceptions
+        /// of tasks nobody observed and the unhandled exception that terminates the process. Call
+        /// <see cref="RkdAppLogging.WriteFatal"/> where the application catches the exception that stops it.
+        /// </remarks>
+        /// <example>
+        /// <code>
+        /// builder.AddRkdScalar()
+        ///     .WithAppLogging()
+        ///     .WriteAppLogsToPostgres();          // Rkd.Scalar.HttpLogging.Postgres, section AppLogging:Postgres
+        /// </code>
+        /// </example>
+        public RkdScalarBuilder WithAppLogging(Action<RkdAppLoggingOptions>? configure = null)
+        {
+            var options = EnsureAppLogging();
+
+            configure?.Invoke(options);
+            options.Validate();
+
+            return this;
+        }
+
+        /// <summary>
+        /// Adds a destination for the application logs (enables <see cref="WithAppLogging"/> with its defaults when
+        /// needed). Several sinks can be combined; each receives every batch.
+        /// </summary>
+        /// <typeparam name="TSink">Your <see cref="IAppLogSink"/>, registered as a singleton.</typeparam>
+        /// <returns>The current <see cref="RkdScalarBuilder"/> instance.</returns>
+        public RkdScalarBuilder WithAppLogSink<TSink>()
+            where TSink : class, IAppLogSink
+        {
+            EnsureAppLogging();
+            Services.AddSingleton<IAppLogSink, TSink>();
+
+            return this;
+        }
+
+        /// <summary>
+        /// Adds a destination for the application logs created by <paramref name="factory"/> (enables
+        /// <see cref="WithAppLogging"/> with its defaults when needed).
+        /// </summary>
+        /// <param name="factory">Creates the sink (singleton).</param>
+        /// <returns>The current <see cref="RkdScalarBuilder"/> instance.</returns>
+        public RkdScalarBuilder WithAppLogSink(Func<IServiceProvider, IAppLogSink> factory)
+        {
+            ArgumentNullException.ThrowIfNull(factory);
+
+            EnsureAppLogging();
+            Services.AddSingleton(factory);
+
+            return this;
+        }
+
+        /// <summary>
+        /// Purges a log table on a schedule (see <see cref="RkdLogRetentionOptions"/>). The destination packages call it
+        /// when their <c>Retention:Days</c> is set; a custom sink can register its own task.
+        /// </summary>
+        /// <param name="factory">Creates the task (singleton).</param>
+        /// <returns>The current <see cref="RkdScalarBuilder"/> instance.</returns>
+        public RkdScalarBuilder WithLogRetention(Func<IServiceProvider, ILogRetentionTask> factory)
+        {
+            ArgumentNullException.ThrowIfNull(factory);
+
+            Services.AddSingleton(factory);
+
+            if (!_registry.LogRetention)
+            {
+                _registry.LogRetention = true;
+                Services.AddHostedService<Logging.LogRetentionService>();
+            }
+
+            return this;
+        }
+
+        private RkdAppLoggingOptions EnsureAppLogging()
+        {
+            if (_registry.AppLogging is { } existing)
+                return existing;
+
+            var options = new RkdAppLoggingOptions();
+            var section = Configuration.GetSection("AppLogging");
+
+            if (section.Exists())
+            {
+                section.Bind(options);
+
+                // A JSON null reaches a plain bool as false, which would turn the log off silently: null keeps the default.
+                options.Enabled = section.GetValue<bool?>(nameof(RkdAppLoggingOptions.Enabled)) ?? true;
+
+                // The claim list replaces the defaults (the binder would append to them).
+                if (section.GetSection(nameof(RkdAppLoggingOptions.UserNameClaimTypes)).Get<string[]>() is { } userNames)
+                    options.UserNameClaimTypes = userNames;
+            }
+
+            _registry.AppLogging = options;
+
+            Services.AddSingleton(options);
+            Services.AddHttpContextAccessor();
+            Services.AddSingleton<AppLogging.AppLogPipeline>();
+            Services.TryAddEnumerable(ServiceDescriptor.Singleton<ILoggerProvider, AppLogging.RkdDatabaseLoggerProvider>());
+            Services.AddHostedService<AppLogging.AppLogWriterService>();
 
             return options;
         }

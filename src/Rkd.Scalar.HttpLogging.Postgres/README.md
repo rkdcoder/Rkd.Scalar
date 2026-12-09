@@ -1,6 +1,6 @@
 # Rkd.Scalar.HttpLogging.Postgres
 
-PostgreSQL destination for the HTTP logging of [Rkd.Scalar](https://www.nuget.org/packages/Rkd.Scalar).
+PostgreSQL destination for the HTTP logging and the application logging of [Rkd.Scalar](https://www.nuget.org/packages/Rkd.Scalar).
 
 ```csharp
 builder.AddRkdScalar()
@@ -34,6 +34,34 @@ builder.AddRkdScalar().WriteHttpLogsToPostgres();
 - Unquoted table names are lower-cased, as PostgreSQL does (`Logs.HttpRequests` is `logs.httprequests`); quote a name
   to keep its case (`"\"Logs\".\"HttpRequests\""`).
 - `trace_id` is indexed: the `traceId` of an error response finds its row.
+
+
+## Application logs and retention
+
+The same package writes the application logs (`WithAppLogging()`: `ILogger` errors with their exceptions and the
+`traceId` of the request) and purges old rows:
+
+```json
+{
+  "AppLogging": {
+    "Postgres": { "ConnectionStringName": "Logs", "Table": "app.log", "CreateTable": true, "Retention": { "Days": 30 } }
+  },
+  "HttpLogging": {
+    "Postgres": { "ConnectionStringName": "Logs", "Table": "logs.http_requests", "Retention": { "Days": 7 } }
+  }
+}
+```
+
+```csharp
+builder.AddRkdScalar().WithAppLogging().WriteHttpLogsToPostgres().WriteAppLogsToPostgres();
+```
+
+- `PostgresAppLogTable.CreateScript("app.log")` creates the application log table, indexed by `logged_at`,
+  `trace_id` and `fingerprint`.
+- `Retention` deletes the rows older than `Days` in batches, every hour, under an advisory lock (one instance at a
+  time), by the database clock. `Retention:ConnectionStringName` names an account allowed to delete, so the writer
+  only needs `INSERT`.
+- With `HttpLogging:Enabled` / `AppLogging:Enabled` = `false`, no connection string is needed.
 
 See the [Rkd.Scalar README](https://github.com/rkdcoder/Rkd.Scalar#http-logging) for the capture options
 (bodies, redaction, excluded and sensitive paths, user claims, filters).

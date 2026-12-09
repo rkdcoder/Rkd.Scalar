@@ -53,18 +53,33 @@ namespace Rkd.Scalar
                     ? builder.Configuration.GetConnectionString(options.ConnectionStringName)
                     : null;
 
-            if (string.IsNullOrWhiteSpace(connectionString))
-                throw new InvalidOperationException(
-                    "WriteHttpLogsToSqlServer: set ConnectionString, or ConnectionStringName with an entry in ConnectionStrings " +
-                    $"(in code or in the '{SectionName}' section).");
-
             if (options.CommandTimeoutSeconds < 0)
                 throw new InvalidOperationException("WriteHttpLogsToSqlServer: 'CommandTimeoutSeconds' cannot be negative.");
 
             SqlTableName.Parse(options.Table);
 
-            return builder.WithHttpLogSink(services => new SqlServerHttpLogSink(
+            if (string.IsNullOrWhiteSpace(connectionString))
+            {
+                // HTTP log turned off ("HttpLogging": { "Enabled": false }, e.g. an environment without the logs
+                // database): nothing is ever written, so the connection string is not required.
+                var enabled = true;
+                builder.WithHttpLogging(o => enabled = o.Enabled);
+
+                if (!enabled)
+                    return builder;
+
+                throw new InvalidOperationException(
+                    "WriteHttpLogsToSqlServer: set ConnectionString, or ConnectionStringName with an entry in ConnectionStrings " +
+                    $"(in code or in the '{SectionName}' section), or turn the HTTP log off with 'HttpLogging:Enabled' = false.");
+            }
+
+            builder.WithHttpLogSink(services => new SqlServerHttpLogSink(
                 connectionString, options, services.GetRequiredService<ILogger<SqlServerHttpLogSink>>()));
+
+            SqlServerLogRetention.Register(
+                builder, options.Retention, $"{SectionName}:Retention", connectionString, options.Table, "StartedAt", "HTTP log");
+
+            return builder;
         }
 
         /// <summary>

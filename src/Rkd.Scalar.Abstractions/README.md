@@ -38,6 +38,7 @@ builder.AddRkdScalar()
 | Credentials | `ICredentialValidator<TCredentials>`, `CredentialValidationResult`, `BasicAuthCredentials`, `ApiKeyCredentials`, `RkdScalarAuthenticationSchemes` |
 | JWT | `IJwtTokenService`, `JwtToken`, `JwtLoginResponse`, `IJwtSigner` (KMS, Key Vault, HSM), `IJwtSigningKeyResolver`, `JwtSigningKey`, `JwtSigningKeyContext`, `RkdPem` |
 | HTTP logging | `IHttpLogSink`, `HttpLogEntry` |
+| Application logging | `IAppLogSink`, `AppLogEntry` |
 
 - Same types and namespace (`Rkd.Scalar`) used by Rkd.Scalar: nothing to map between layers. Rkd.Scalar depends on
   this package, so the API project gets it automatically.

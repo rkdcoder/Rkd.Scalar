@@ -88,6 +88,23 @@ namespace Rkd.Scalar.Tests.Integration
         }
 
         [Fact]
+        public async Task MissingConnectionString_WithTheHttpLogOff_ShouldStartAndAnswer()
+        {
+            await using var app = await TestApp.StartAsync(
+                scalar => scalar.WriteHttpLogsToPostgres(),
+                configureApp: web => web.MapGet("/ping", () => "pong"),
+                settings: new Dictionary<string, string?>
+                {
+                    ["HttpLogging:Enabled"] = "false",
+                    ["HttpLogging:Postgres:ConnectionStringName"] = "Logs"
+                });
+
+            var response = await app.Client.GetAsync("/ping", Ct);
+
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        [Fact]
         public async Task Postgres_ShouldCreateTheTableAndWriteBatches()
         {
             Assert.SkipUnless(ConnectionString is not null, "Set RKD_POSTGRES_TESTS to run the PostgreSQL integration tests.");
