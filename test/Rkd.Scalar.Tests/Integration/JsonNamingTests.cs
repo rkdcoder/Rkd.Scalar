@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using FluentAssertions;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Rkd.Scalar.Tests.Helpers;
@@ -35,6 +36,38 @@ namespace Rkd.Scalar.Tests.Integration
 
         [HttpPost]
         public ContractDto Post(ContractDto contract) => contract;
+    }
+
+    public sealed class FormContractDto
+    {
+        [Range(1, 1000)]
+        public decimal UnitPrice { get; init; }
+
+        public bool ReviewWithAi { get; init; }
+
+        public string? Notes { get; init; }
+
+        public IFormFile[]? Attachments { get; init; }
+    }
+
+    public sealed class QueryContractDto
+    {
+        [Range(1, 1000)]
+        public decimal UnitPrice { get; init; }
+
+        public bool ReviewWithAi { get; init; }
+    }
+
+    [ApiController]
+    [Route("json-naming/forms")]
+    public sealed class JsonNamingFormController : ControllerBase
+    {
+        [HttpPost]
+        public object Post([FromForm] FormContractDto form) =>
+            new { form.UnitPrice, form.ReviewWithAi, Attachments = form.Attachments?.Length ?? 0 };
+
+        [HttpGet]
+        public object Get([FromQuery] QueryContractDto query) => new { query.UnitPrice, query.ReviewWithAi };
     }
 
     public class JsonNamingTests
@@ -110,6 +143,87 @@ namespace Rkd.Scalar.Tests.Integration
             var errors = (await invalid.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("errors");
             Names(errors).Should().Contain("unit_price").And.NotContain("UnitPrice");
         }
+
+        private static MultipartFormDataContent Form(string unitPrice, bool withFile = true)
+        {
+            var form = new MultipartFormDataContent
+            {
+                { new StringContent(unitPrice), "UnitPrice" },
+                { new StringContent("true"), "ReviewWithAi" },
+                { new StringContent("first contract"), "Notes" }
+            };
+
+            if (withFile)
+            {
+                var file = new ByteArrayContent([0xFF, 0xD8, 0xFF, 0xE0]);
+                file.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/jpeg");
+                form.Add(file, "Attachments", "photo.jpg");
+            }
+
+            return form;
+        }
+
+        // Before 2.13.1 every form or query string model with a property renamed by the policy answered 400 with empty
+        // errors: the binder's entry (ReviewWithAi) stayed Unvalidated, validation looked for review_with_ai.
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task WithJsonNaming_FormModelWithRenamedProperties_ShouldBind(bool withFile)
+        {
+            await using var app = await StartAsync(s => s.WithJsonNaming(JsonNamingPolicy.SnakeCaseLower));
+
+            var response = await app.Client.PostAsync("/json-naming/forms", Form("10", withFile), Ct);
+
+            response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync(Ct));
+            var body = await response.Content.ReadFromJsonAsync<JsonElement>(Ct);
+            body.GetProperty("unit_price").GetDecimal().Should().Be(10);
+            body.GetProperty("review_with_ai").GetBoolean().Should().BeTrue();
+            body.GetProperty("attachments").GetInt32().Should().Be(withFile ? 1 : 0);
+        }
+
+        [Fact]
+        public async Task WithJsonNaming_QueryModelWithRenamedProperties_ShouldBind()
+        {
+            await using var app = await StartAsync(s => s.WithJsonNaming(JsonNamingPolicy.SnakeCaseLower));
+
+            var response = await app.Client.GetAsync("/json-naming/forms?UnitPrice=10&ReviewWithAi=true", Ct);
+
+            response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync(Ct));
+            (await response.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("review_with_ai").GetBoolean().Should().BeTrue();
+        }
+
+        [Fact]
+        public async Task WithJsonNaming_FormModel_ShouldStillAnswerValidationErrorsByJsonName()
+        {
+            await using var app = await StartAsync(s => s.WithJsonNaming(JsonNamingPolicy.SnakeCaseLower));
+
+            var response = await app.Client.PostAsync("/json-naming/forms", Form("5000"), Ct);
+
+            response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            var errors = (await response.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("errors");
+            Names(errors).Should().Contain("unit_price");
+        }
+
+        [Fact]
+        public async Task WithJsonNaming_FormModel_ShouldStillAnswerBindingErrors()
+        {
+            await using var app = await StartAsync(s => s.WithJsonNaming(JsonNamingPolicy.SnakeCaseLower));
+
+            var response = await app.Client.PostAsync("/json-naming/forms", Form("abc"), Ct);
+
+            response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            Names((await response.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("errors")).Should().NotBeEmpty();
+        }
+
+        [Theory]
+        [InlineData("UnitPrice", true)]
+        [InlineData("items[0].UnitPrice", true)]
+        [InlineData("Attachments[0]", true)]
+        [InlineData("unit_price", false)]
+        [InlineData("page_size", false)]
+        [InlineData("", false)]
+        public void JsonNamedValidationFilter_ShouldOnlyTouchNamesThePolicyChanges(string key, bool renamed) =>
+            new Infrastructure.JsonNamedValidationFilter(JsonNamingPolicy.SnakeCaseLower).IsRenamed(key).Should().Be(renamed);
 
         [Fact]
         public async Task ConfigureJson_ShouldApplyConvertersEverywhere()

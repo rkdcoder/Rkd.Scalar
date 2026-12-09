@@ -4,6 +4,22 @@ All notable changes to this project are documented here.
 The project follows [Semantic Versioning](https://semver.org/): public APIs are never
 removed or changed in a breaking way within a major version (enforced by package validation).
 
+## 2.13.1
+
+### Fixed
+
+- **`WithJsonNaming` no longer rejects form and query string models with an empty `errors`.**
+  - `WithJsonNaming` names validation errors with the JSON names (`unit_price`). The form and query string binders
+    still write one model state entry per property under the C# name (`UnitPrice`), and validation never reached it.
+  - Each such entry stayed "unvalidated", `ModelState.IsValid` was false and `[ApiController]` answered
+    400 `VALIDATION_ERROR` with `"errors": {}` to every request. It happened as soon as a `[FromForm]` or
+    `[FromQuery]` complex model had a property whose JSON name differs from its C# name (`ReviewWithAi`), typically a
+    form with `IFormFile` uploads. Nothing in the answer or in the log said which field.
+  - Properties with an explicit name (`[FromQuery(Name = "page_size")]`) and `[FromBody]` models were never affected.
+  - Now these left-over entries are marked valid before the `[ApiController]` check. Validation itself already ran
+    under the JSON name: its errors (`[Range]`, `[Required]`…) are answered as before, keyed by the JSON name, and so
+    are binding errors (`"abc"` for a number).
+
 ## 2.13.0
 
 ### Fixed
