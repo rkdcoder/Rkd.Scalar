@@ -7,15 +7,15 @@
     <RootNamespace>Rkd.Scalar</RootNamespace>
 
     <PackageId>Rkd.Scalar.HttpLogging.Postgres</PackageId>
-    <Version>2.13.1</Version>
+    <Version>2.14.0</Version>
     <Authors>Rodrigo Kmiecik</Authors>
     <Company>rkd.com.br</Company>
     <Product>Rkd.Scalar</Product>
     <Title>Rkd.Scalar HTTP logging for PostgreSQL</Title>
 
-    <Description>PostgreSQL sink for the HTTP logging of Rkd.Scalar (WithHttpLogging): writes the captured requests in batches with binary COPY from a background service, so the API is never slowed down or broken by the database. Optional table creation, jsonb headers and properties, maps only the columns your table has.</Description>
+    <Description>PostgreSQL sink for the HTTP logging (WithHttpLogging) and the application logging (WithAppLogging) of Rkd.Scalar: writes the captured requests and ILogger logs in batches with binary COPY from a background service, so the API is never slowed down or broken by the database. Optional table creation, jsonb headers and properties, maps only the columns your table has, scheduled retention (batched deletes under an advisory lock).</Description>
 
-    <PackageTags>rkd-scalar;http-logging;postgres;postgresql;npgsql;aspnetcore;audit;observability;fire-and-forget</PackageTags>
+    <PackageTags>rkd-scalar;http-logging;app-logging;retention;postgres;postgresql;npgsql;aspnetcore;audit;observability;fire-and-forget</PackageTags>
     <PackageReleaseNotes>See https://github.com/rkdcoder/Rkd.Scalar/blob/master/CHANGELOG.md</PackageReleaseNotes>
 
     <RepositoryUrl>https://github.com/rkdcoder/Rkd.Scalar</RepositoryUrl>
@@ -34,7 +34,7 @@
 
     <!-- Fails the pack if the public API breaks compared with the last published version. -->
     <EnablePackageValidation>true</EnablePackageValidation>
-    <PackageValidationBaselineVersion>2.13.0</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion>2.13.1</PackageValidationBaselineVersion>
 
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>

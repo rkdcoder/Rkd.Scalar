@@ -76,6 +76,23 @@ namespace Rkd.Scalar.Tests.Integration
         }
 
         [Fact]
+        public async Task MissingConnectionString_WithTheHttpLogOff_ShouldStartAndAnswer()
+        {
+            await using var app = await TestApp.StartAsync(
+                scalar => scalar.WriteHttpLogsToSqlServer(),
+                configureApp: web => web.MapGet("/ping", () => "pong"),
+                settings: new Dictionary<string, string?>
+                {
+                    ["HttpLogging:Enabled"] = "false",
+                    ["HttpLogging:SqlServer:ConnectionStringName"] = "Logs"
+                });
+
+            var response = await app.Client.GetAsync("/ping", Ct);
+
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        [Fact]
         public async Task SqlServer_ShouldCreateTheTableAndWriteBatches()
         {
             Assert.SkipUnless(ConnectionString is not null, "Set RKD_SQLSERVER_TESTS to run the SQL Server integration tests.");

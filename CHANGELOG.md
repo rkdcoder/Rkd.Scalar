@@ -4,6 +4,76 @@ All notable changes to this project are documented here.
 The project follows [Semantic Versioning](https://semver.org/): public APIs are never
 removed or changed in a breaking way within a major version (enforced by package validation).
 
+## 2.14.0
+
+### Added
+
+- **Application logs in the database: `WithAppLogging()`.**
+  - A logging provider (alias `RkdDatabase`) writes the `ILogger` logs, `Warning` and above by default
+    (`AppLogging:MinimumLevel`), to the `IAppLogSink`s, through a bounded queue and a background writer, like the HTTP
+    log. The request is never slowed down or broken.
+  - Each `AppLogEntry` has the `traceId` of the request that was running: the same of the problem details response
+    and of the HTTP log row. It also has the method, path and user of that request; the exception with its stack trace
+    and its type; the template and its values; the logging scopes; the application, environment, machine and process;
+    and a `Fingerprint`, the same for every occurrence of the same problem.
+  - Values of credentials in the message, the template, the exception and the properties are redacted (`Password=`,
+    `client_secret`, `api_key`, `Bearer`/`Basic` credentials…). Texts are cut at `MaxMessageLength` and
+    `MaxExceptionLength`.
+  - `MaxEntriesPerMinute` (600) keeps an error in a loop from flooding the database. One warning counts what was left
+    out; critical logs are always written.
+  - The logs of the writer and of the sinks never reach the sinks, so a database that is down does not feed the queue
+    with its own failures.
+  - While running, it also logs the exceptions of tasks nobody observed. The unhandled exception that terminates the
+    process is written at once.
+  - `RkdAppLogging.WriteFatal(exception, message)` writes a critical entry, and what is still queued, straight to the
+    sinks. Use it around `app.Run()`, so a failure at startup is in the log too.
+  - Destinations: `WriteAppLogsToPostgres()` (section `AppLogging:Postgres`) and `WriteAppLogsToSqlServer()`
+    (`AppLogging:SqlServer`), in the existing packages, or your own `IAppLogSink` (`WithAppLogSink`).
+    `PostgresAppLogTable` and `SqlServerAppLogTable` create the table, indexed by time, trace id and fingerprint.
+  - `AppLogEntry` and `IAppLogSink` are in `Rkd.Scalar.Abstractions`, which now references
+    `Microsoft.Extensions.Logging.Abstractions` (for `LogLevel`; it was already a transitive dependency).
+- **Retention: old log rows deleted on a schedule.**
+  - Each destination has a `Retention` section (`HttpLogging:Postgres:Retention`, `AppLogging:SqlServer:Retention`…),
+    off unless `Days` is set.
+  - Rows older than `Days` are deleted every `Interval` (1 h), in batches of `BatchSize` (5,000), for at most
+    `MaxDuration` (1 min) per run. While a backlog remains, the next run comes after 1 minute. The first run comes
+    1 to 10 minutes after the start.
+  - With several instances, only the one that holds the database lock purges: a PostgreSQL advisory lock or a SQL Server
+    `sp_getapplock`, on a connection that is not pooled.
+  - The database clock decides what is old.
+  - `Retention:ConnectionString` / `ConnectionStringName` lets an account allowed to delete do the purge, so the
+    account that writes only needs `INSERT`.
+  - Failures are logged and retried at the next interval; they never stop the application.
+  - `ILogRetentionTask` and `WithLogRetention(factory)` purge a sink of your own.
+- **A failing log sink is paused.**
+  - Before, the HTTP log called a failing sink on every batch: with a database that is down, the writer waited for the
+    connection timeout batch after batch. Every batch was discarded.
+  - Now the sink is paused for `FailurePause` (30 s), doubling on each consecutive failure up to `MaxFailurePause`
+    (5 min). While every sink is paused, the entries wait in the bounded queue and are written when the destination
+    comes back.
+  - A transient failure (`DbException.IsTransient`, a timeout) is retried once after `TransientRetryDelay` (1 s).
+  - The recovery message says how many entries the sink missed while paused.
+
+### Fixed
+
+- **`WriteHttpLogsToPostgres` and `WriteHttpLogsToSqlServer` no longer require a connection string when the HTTP log
+  is off.**
+  - They threw at startup without a connection string even with `"HttpLogging": { "Enabled": false }`. An environment
+    without the logs database could not simply turn the log off.
+  - Now, with the log off, no sink is registered and the application starts.
+  - With the log on, a missing connection string still fails at startup, and the message now mentions the switch.
+- **The log table is no longer lost when two instances create it at the same time.** With `CreateTable`, an instance
+  that failed to create the table (or its schema) because another one had just created it discarded the batch and
+  paused. Now it uses the table that exists.
+
+### Changed
+
+- Public API only added (package validation compares every package with 2.13.1). The internals of the PostgreSQL and
+  SQL Server sinks are shared by the HTTP log and the application log. Their tables, columns and behavior are
+  unchanged.
+- The messages of the sinks (event ids 40, 41, 50 and 51) name the log ("HTTP log table … created.").
+- The warning of a failing HTTP log sink (event id 30) also says how long the sink pauses.
+
 ## 2.13.1
 
 ### Fixed

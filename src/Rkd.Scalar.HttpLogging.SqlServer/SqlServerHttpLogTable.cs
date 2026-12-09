@@ -1,6 +1,6 @@
 using System.Data;
-using System.Text;
 using System.Text.Json;
+using Rkd.Scalar.HttpLogging.SqlServer;
 
 namespace Rkd.Scalar
 {
@@ -9,11 +9,9 @@ namespace Rkd.Scalar
     /// </summary>
     public static class SqlServerHttpLogTable
     {
-        internal sealed record Column(string Name, SqlDbType Type, int Size, bool Nullable, Func<HttpLogEntry, object?> Value);
-
         private static readonly JsonSerializerOptions Json = new() { WriteIndented = false };
 
-        internal static readonly Column[] Columns =
+        internal static readonly SqlServerLogColumn<HttpLogEntry>[] Columns =
         [
             new("TraceId", SqlDbType.NVarChar, 128, false, e => e.TraceId),
             new("StartedAt", SqlDbType.DateTimeOffset, 0, false, e => e.StartedAt),
@@ -59,45 +57,8 @@ namespace Rkd.Scalar
         /// </summary>
         /// <param name="table">Table name, optionally with schema. Defaults to <c>dbo.HttpLogs</c>.</param>
         /// <returns>T-SQL script, idempotent.</returns>
-        public static string CreateScript(string table = "dbo.HttpLogs")
-        {
-            var name = SqlTableName.Parse(table);
-            var sql = new StringBuilder();
-
-            sql.Append("IF SCHEMA_ID(N'").Append(name.SchemaLiteral).Append("') IS NULL EXEC(N'CREATE SCHEMA ")
-               .Append(name.QuotedSchema.Replace("'", "''", StringComparison.Ordinal)).AppendLine("');");
-
-            sql.Append("IF OBJECT_ID(N'").Append(name.QuotedLiteral).AppendLine("', N'U') IS NULL");
-            sql.AppendLine("BEGIN");
-            sql.Append("    CREATE TABLE ").Append(name.Quoted).AppendLine(" (");
-            sql.AppendLine("        [Id] BIGINT IDENTITY(1,1) NOT NULL,");
-
-            foreach (var column in Columns)
-            {
-                sql.Append("        [").Append(column.Name).Append("] ").Append(SqlType(column))
-                   .Append(column.Nullable ? " NULL" : " NOT NULL").AppendLine(",");
-            }
-
-            sql.Append("        CONSTRAINT [PK_").Append(name.IndexSuffix).AppendLine("] PRIMARY KEY CLUSTERED ([Id])");
-            sql.AppendLine("    );");
-            sql.Append("    CREATE INDEX [IX_").Append(name.IndexSuffix).Append("_StartedAt] ON ").Append(name.Quoted).AppendLine(" ([StartedAt]);");
-            sql.Append("    CREATE INDEX [IX_").Append(name.IndexSuffix).Append("_TraceId] ON ").Append(name.Quoted).AppendLine(" ([TraceId]);");
-            sql.AppendLine("END;");
-
-            return sql.ToString();
-        }
-
-        private static string SqlType(Column column) => column.Type switch
-        {
-            SqlDbType.NVarChar => column.Size < 0 ? "NVARCHAR(MAX)" : $"NVARCHAR({column.Size})",
-            SqlDbType.VarChar => column.Size < 0 ? "VARCHAR(MAX)" : $"VARCHAR({column.Size})",
-            SqlDbType.DateTimeOffset => "DATETIMEOFFSET(7)",
-            SqlDbType.Float => "FLOAT",
-            SqlDbType.Int => "INT",
-            SqlDbType.BigInt => "BIGINT",
-            SqlDbType.Bit => "BIT",
-            _ => throw new NotSupportedException(column.Type.ToString())
-        };
+        public static string CreateScript(string table = "dbo.HttpLogs") =>
+            SqlServerLogTable.CreateScript(table, Columns, "StartedAt", "TraceId");
     }
 
     /// <summary>A validated <c>schema.table</c> name.</summary>
@@ -117,7 +78,7 @@ namespace Rkd.Scalar
         public static SqlTableName Parse(string value)
         {
             if (string.IsNullOrWhiteSpace(value))
-                throw new ArgumentException("The HTTP log table name cannot be empty.", nameof(value));
+                throw new ArgumentException("The log table name cannot be empty.", nameof(value));
 
             var parts = value.Trim().Split('.');
 

@@ -59,6 +59,12 @@ namespace Rkd.Scalar.Infrastructure
         /// <summary>Options of <c>WithHttpLogging</c>, once enabled.</summary>
         public RkdHttpLoggingOptions? HttpLogging { get; set; }
 
+        /// <summary>Options of <c>WithAppLogging</c>, once enabled.</summary>
+        public RkdAppLoggingOptions? AppLogging { get; set; }
+
+        /// <summary>Whether the service that runs the log retention tasks was registered.</summary>
+        public bool LogRetention { get; set; }
+
         public void AddAuthenticationScheme(string scheme)
         {
             if (!AuthenticationSchemes.Contains(scheme))

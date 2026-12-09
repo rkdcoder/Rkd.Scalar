@@ -53,18 +53,33 @@ namespace Rkd.Scalar
                     ? builder.Configuration.GetConnectionString(options.ConnectionStringName)
                     : null;
 
-            if (string.IsNullOrWhiteSpace(connectionString))
-                throw new InvalidOperationException(
-                    "WriteHttpLogsToPostgres: set ConnectionString, or ConnectionStringName with an entry in ConnectionStrings " +
-                    $"(in code or in the '{SectionName}' section).");
-
             if (options.CommandTimeoutSeconds < 0)
                 throw new InvalidOperationException("WriteHttpLogsToPostgres: 'CommandTimeoutSeconds' cannot be negative.");
 
             PostgresTableName.Parse(options.Table);
 
-            return builder.WithHttpLogSink(services => new PostgresHttpLogSink(
+            if (string.IsNullOrWhiteSpace(connectionString))
+            {
+                // HTTP log turned off ("HttpLogging": { "Enabled": false }, e.g. an environment without the logs
+                // database): nothing is ever written, so the connection string is not required.
+                var enabled = true;
+                builder.WithHttpLogging(o => enabled = o.Enabled);
+
+                if (!enabled)
+                    return builder;
+
+                throw new InvalidOperationException(
+                    "WriteHttpLogsToPostgres: set ConnectionString, or ConnectionStringName with an entry in ConnectionStrings " +
+                    $"(in code or in the '{SectionName}' section), or turn the HTTP log off with 'HttpLogging:Enabled' = false.");
+            }
+
+            builder.WithHttpLogSink(services => new PostgresHttpLogSink(
                 connectionString, options, services.GetRequiredService<ILogger<PostgresHttpLogSink>>()));
+
+            PostgresLogRetention.Register(
+                builder, options.Retention, $"{SectionName}:Retention", connectionString, options.Table, "started_at", "HTTP log");
+
+            return builder;
         }
 
         /// <summary>

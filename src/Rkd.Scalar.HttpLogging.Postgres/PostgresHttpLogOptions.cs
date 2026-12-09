@@ -34,5 +34,11 @@ namespace Rkd.Scalar
 
         /// <summary>Timeout of each batch insert, in seconds. Defaults to 30.</summary>
         public int CommandTimeoutSeconds { get; set; } = 30;
+
+        /// <summary>
+        /// Automatic purge of the table (section <c>HttpLogging:Postgres:Retention</c>): off unless <c>Days</c> is set, e.g.
+        /// <c>"Retention": { "Days": 7 }</c>. See <see cref="RkdLogRetentionOptions"/>.
+        /// </summary>
+        public RkdLogRetentionOptions Retention { get; set; } = new();
     }
 }

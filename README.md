@@ -31,6 +31,10 @@ It combines documentation, authentication helpers and security protections into 
   queued in memory and written in batches by a background service; SQL Server with `Rkd.Scalar.HttpLogging.SqlServer`, PostgreSQL with `Rkd.Scalar.HttpLogging.Postgres`
   or your own `IHttpLogSink`, credentials redacted, bodies of every request or only of the failed ones, the API is
   never slowed down
+- **Application logs in the database** — `ILogger` errors with their exceptions, with the `traceId` of the request
+  (the same of the error response and of the HTTP log), a fingerprint per problem, credentials redacted, a limit per
+  minute and the startup failures too (`RkdAppLogging.WriteFatal`)
+- **Retention** — old log rows deleted in small batches on a schedule, one instance at a time, by the database clock
 - **API Key** and **Basic** authentication
 - **Configuration-based validators** — protect the UI, Basic and API Key with **zero validator code**
 - **Scalar UI protection**
@@ -704,7 +708,12 @@ problem `code`, e.g. `CUSTOMER_NOT_FOUND`), `Exception` (unhandled 5xx only), `U
 ## Safe and cheap by design
 
 - **Never blocks**: the queue has a fixed capacity (`QueueCapacity`, 10,000); when the sinks cannot keep up, new
-  entries are dropped and a warning is logged once a minute. A failing sink is logged (once a minute) and skipped.
+  entries are dropped and a warning is logged once a minute.
+- **A destination that is down is left alone**: a failing sink is logged (once a minute) and paused for
+  `FailurePause` (30 s), doubling on each consecutive failure up to `MaxFailurePause` (5 min), so the writer does not
+  wait for a database that is down on every batch. While every sink is paused the entries wait in the queue and are
+  written when the destination comes back. A transient failure (a database error marked transient, a timeout) is
+  retried once, after `TransientRetryDelay` (1 s).
 - **No extra buffering**: bodies are captured while the application reads and writes them, up to `MaxBodyBytes`
   (32 KB). Streaming responses (server-sent events, downloads) keep streaming; binary and multipart bodies are not
   captured (only their size).
@@ -799,6 +808,7 @@ app.MapGet("/report", Report).WithHttpLogBodies(requestOnSuccess: null, response
 | `UserNameClaimTypes`      | `ClaimTypes.Name`, `name`, `preferred_username`, `unique_name`, email | First claim found becomes `UserName` |
 | `UserIdClaimTypes`        | `ClaimTypes.NameIdentifier`, `sub`, `oid` | First claim found becomes `UserId`       |
 | `QueueCapacity` / `BatchSize` / `ShutdownTimeout` | `10000` / `100` / `5 s` | Queue and writer                      |
+| `FailurePause` / `MaxFailurePause` / `TransientRetryDelay` | `30 s` / `5 min` / `1 s` | Pause of a failing sink (`0` turns it off) and the retry of a transient failure |
 | `ApplicationName`         | host name   | Written to every entry                                                 |
 | `Filter`                  | —           | `context => bool`, after the response (e.g. only errors)               |
 | `Enrich`                  | —           | `(context, entry) => entry.Properties["tenant"] = ...`                 |
@@ -825,7 +835,8 @@ builder.AddRkdScalar().WithHttpLogSink<ElasticHttpLogSink>();   // several sinks
 ```
 
 Sinks are singletons called by the background writer — never by a request. Without any sink the application fails
-at startup, so a missing destination is never silent. A sink implemented in another project only needs
+at startup, so a missing destination is never silent. With `"HttpLogging": { "Enabled": false }` (e.g. an environment
+without the logs database), `WriteHttpLogsToSqlServer` / `WriteHttpLogsToPostgres` need no connection string. A sink implemented in another project only needs
 `Rkd.Scalar.Abstractions`.
 
 ## SQL Server
@@ -843,6 +854,182 @@ schema and the table (indexed by `started_at` and `trace_id`) on the first write
 headers and `Properties` are `jsonb`. As in SQL Server, only the columns your table has (with a compatible type) are
 written, and texts are cut to the size of `varchar(n)` columns. Unquoted table names are lower-cased, as PostgreSQL
 does; quote a name to keep its case.
+
+## Retention
+
+Old rows can be deleted automatically, configured per table in the `Retention` section of each destination
+(`HttpLogging:SqlServer`, `HttpLogging:Postgres`, `AppLogging:SqlServer`, `AppLogging:Postgres`):
+
+```json
+{
+  "ConnectionStrings": {
+    "Logs": "Host=...;Username=logs_writer;...",
+    "LogsPurge": "Host=...;Username=logs_purger;..."
+  },
+  "HttpLogging": {
+    "Postgres": {
+      "ConnectionStringName": "Logs",
+      "Retention": { "Days": 7, "ConnectionStringName": "LogsPurge" }
+    }
+  }
+}
+```
+
+- **Off unless `Days` is set.** Rows older than `Days` (by `started_at` / `StartedAt`, `logged_at` / `LoggedAt`) are
+  deleted every `Interval` (1 h); the first run comes 1 to 10 minutes after the start, so restarts are not slowed down.
+- **Small batches**: `BatchSize` (5,000) rows per statement, each one short, so the table is never locked for long
+  and the log keeps being written. A run stops after `MaxDuration` (1 min); the next one then comes after 1 minute,
+  until the backlog is gone.
+- **Several instances**: only the instance that holds a lock in the database (a PostgreSQL advisory lock, a SQL Server
+  `sp_getapplock`) purges; the others skip that run.
+- **The database clock** decides what is old, never the clock of the server running the application.
+- **Least privilege**: `Retention:ConnectionString` / `ConnectionStringName` is an account allowed to delete, so the
+  account that writes the log only needs to insert. Without it, the connection of the destination is used.
+- A failure is logged as a warning (category `Rkd.Scalar.Logging.LogRetentionService`) and the purge runs again at the
+  next interval; it never stops the application. Each run that deleted rows logs how many.
+
+| Option                  | Default   | Description                                                   |
+| ----------------------- | --------- | ------------------------------------------------------------- |
+| `Days`                  | —         | Days kept; at least 1. Without it there is no purge          |
+| `BatchSize`             | `5000`    | Rows per delete statement (1 to 100,000)                     |
+| `Interval`              | `01:00:00`| Time between runs (at least 1 minute)                         |
+| `MaxDuration`           | `00:01:00`| Longest run                                                   |
+| `CommandTimeoutSeconds` | `60`      | Timeout of each delete statement                              |
+| `ConnectionString` / `ConnectionStringName` | the destination's | Account used to delete                      |
+
+A sink of your own can be purged too: implement `ILogRetentionTask` and register it with `WithLogRetention(factory)`.
+
+---
+
+# Application Logging
+
+The HTTP log tells what each request did; the application log tells what went wrong inside it. `WithAppLogging()`
+writes the `ILogger` logs — errors with their exceptions, warnings — to a database, with the `traceId` of the request
+that was running: the same `traceId` of the problem details response and of the HTTP log row, so one value finds the
+request, its error response and the exception with its stack trace.
+
+```
+ILogger ──► provider "RkdDatabase" ──► redaction, fingerprint, limit ──► bounded queue ──► background writer ──► sinks
+            Warning and above            per minute                        full? dropped                  SQL Server, PostgreSQL, IAppLogSink
+```
+
+```csharp
+builder.AddRkdScalar()
+    .WithProblemDetails()
+    .WithHttpLogging()
+    .WithAppLogging()
+    .WriteHttpLogsToPostgres()      // section HttpLogging:Postgres
+    .WriteAppLogsToPostgres();      // section AppLogging:Postgres
+```
+
+```json
+{
+  "ConnectionStrings": { "Logs": "Host=...;Database=logs;..." },
+  "AppLogging": {
+    "MinimumLevel": "Warning",
+    "Postgres": { "ConnectionStringName": "Logs", "Table": "app.log", "CreateTable": true, "Retention": { "Days": 30 } }
+  }
+}
+```
+
+SQL Server works the same way: `WriteAppLogsToSqlServer()`, section `AppLogging:SqlServer`.
+
+## What each entry has
+
+`LoggedAt`, `Level`, `Category`, `EventId` / `EventName`, `Message`, `MessageTemplate` (`Order {OrderId} is late`),
+`Exception` (type, message, stack trace and inner exceptions) and `ExceptionType`, `TraceId`, `RequestMethod`,
+`RequestPath`, `UserName`, `Properties` (the values of the template and of the logging scopes, as JSON),
+`ApplicationName`, `Environment`, `MachineName`, `ProcessId` (tells one run of the application from the next) and
+`Fingerprint`.
+
+`Fingerprint` is a short hash that is the same for every occurrence of the same problem: category, exception type and
+the methods of the stack trace — or category, event and template when there is no exception — never the message,
+which changes with the values. Group by it to see how often a problem happens and when it started:
+
+```sql
+SELECT fingerprint, count(*), min(logged_at), max(logged_at), max(message)
+FROM app.log WHERE level IN ('Error', 'Critical') AND logged_at > now() - interval '1 day'
+GROUP BY fingerprint ORDER BY count(*) DESC;
+```
+
+The unhandled exceptions answered as 500 by `WithProblemDetails()` are logged as errors, so they are always there.
+
+## Which logs are written
+
+`MinimumLevel` (`Warning`) and above. The logging filters of the provider `RkdDatabase` restrict further, per
+category:
+
+```json
+{
+  "Logging": {
+    "RkdDatabase": { "LogLevel": { "Default": "Warning", "Noisy.Library": "Error" } }
+  }
+}
+```
+
+## Safe by design
+
+- **Never blocks or throws**: the queue has a fixed capacity; the writer works like the HTTP log's (batches, failing
+  sinks paused, transient failures retried once, queued entries written at shutdown).
+- **No loops**: the logs of the writer and of the sinks themselves never reach the sinks, so a database that is down
+  does not feed the queue with its own failures (they still reach the other providers, such as the console).
+- **No floods**: at most `MaxEntriesPerMinute` (600) entries per minute; the rest are counted and one warning says how
+  many were left out. Critical logs are always written.
+- **Redaction**: values of credentials in the message, the template, the exception and the properties are replaced by
+  `***`: `Password=` of a connection string, `"client_secret": "..."` of a JSON, `api_key=` of a URL, `Bearer` and
+  `Basic` credentials. Texts are cut at `MaxMessageLength` (8,000) and `MaxExceptionLength` (32,000).
+- **Background failures**: exceptions of tasks nobody observed are logged as errors, and the unhandled exception that
+  terminates the process is written at once, before it ends.
+
+## Startup failures
+
+A failure while the application starts (a missing setting, a database migration) stops it before the queue is written.
+Catch it where the application runs and write it straight to the sinks:
+
+```csharp
+try
+{
+    app.Run();
+}
+catch (Exception exception) when (exception is not HostAbortedException)
+{
+    RkdAppLogging.WriteFatal(exception, "The application failed to start.");
+    throw;
+}
+```
+
+`WriteFatal` writes a critical entry and what is still queued, waits at most `ShutdownTimeout` (5 s) and never throws.
+
+## Options
+
+| Option                  | Default   | Description                                                                 |
+| ----------------------- | --------- | --------------------------------------------------------------------------- |
+| `Enabled`               | `true`    | Turns the capture off; then `WriteAppLogsTo...` need no connection string   |
+| `MinimumLevel`          | `Warning` | Lowest level written                                                        |
+| `ApplicationName`       | `HttpLogging:ApplicationName`, else the host name | Written to every entry          |
+| `MaxEntriesPerMinute`   | `600`     | Limit per minute (`0`: none); critical logs are always written              |
+| `MaxMessageLength` / `MaxExceptionLength` | `8000` / `32000` | Characters kept                                 |
+| `UserNameClaimTypes`    | as in `HttpLogging` | First claim found becomes `UserName`                            |
+| `QueueCapacity` / `BatchSize` / `ShutdownTimeout` | `10000` / `100` / `5 s` | Queue and writer                 |
+| `FailurePause` / `MaxFailurePause` / `TransientRetryDelay` | `30 s` / `5 min` / `1 s` | As in `HttpLogging`     |
+| `Filter`                | —         | `entry => bool`                                                             |
+| `Enrich`                | —         | `entry => entry.Properties["tenant"] = ...`                                 |
+
+## Your own destination
+
+```csharp
+public sealed class ElasticAppLogSink(ElasticClient client) : IAppLogSink
+{
+    public async Task WriteAsync(IReadOnlyList<AppLogEntry> entries, CancellationToken cancellationToken) =>
+        await client.BulkAsync(entries, cancellationToken);
+}
+
+builder.AddRkdScalar().WithAppLogSink<ElasticAppLogSink>();
+```
+
+A sink must be thread-safe: `WriteFatal` may call it while the background writer does. The tables of the packages
+(`PostgresAppLogTable.CreateScript`, `SqlServerAppLogTable.CreateScript`) are indexed by time, `trace_id` and
+`fingerprint`.
 
 ---
 
@@ -1485,6 +1672,10 @@ The section also accepts `{ "Username": "...", "Password": "..." }`. Protection 
 | `WithHttpLogSink<TSink>()` / `WithHttpLogSink(factory)`             | Destination of the HTTP logs                                   |
 | `WriteHttpLogsToSqlServer(...)`                                     | SQL Server destination (`Rkd.Scalar.HttpLogging.SqlServer`)    |
 | `WriteHttpLogsToPostgres(...)`                                      | PostgreSQL destination (`Rkd.Scalar.HttpLogging.Postgres`)     |
+| `WithAppLogging(configure?)`                                        | Application logs (`ILogger`) to a database, with the `traceId` |
+| `WithAppLogSink<TSink>()` / `WithAppLogSink(factory)`               | Destination of the application logs                            |
+| `WriteAppLogsToSqlServer(...)` / `WriteAppLogsToPostgres(...)`      | Database destinations of the application logs                  |
+| `WithLogRetention(factory)`                                         | Scheduled purge of a log table (`ILogRetentionTask`)           |
 | `WithLowercaseRouting()`                                            | Lowercase URLs and query strings                               |
 
 `IHttpClientBuilder.AddRkdJwtToken(identity)` authenticates outgoing calls with Rkd.Scalar tokens.
