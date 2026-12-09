@@ -610,9 +610,21 @@ namespace Rkd.Scalar
                     json.DictionaryKeyPolicy = namingPolicy;
             });
 
-            // Validation errors are keyed by the JSON names ("unit_price") instead of the C# names ("UnitPrice").
+            // Validation errors are keyed by the JSON names ("unit_price") instead of the C# names ("UnitPrice"). Form and
+            // query string models keep entries under the C# names that validation never reaches: the filter marks them
+            // valid, otherwise every such request answered 400 with empty errors (see JsonNamedValidationFilter).
             Services.Configure<MvcOptions>(options =>
-                options.ModelMetadataDetailsProviders.Add(new SystemTextJsonValidationMetadataProvider(namingPolicy)));
+            {
+                options.ModelMetadataDetailsProviders.Add(new SystemTextJsonValidationMetadataProvider(namingPolicy));
+
+                for (var i = options.Filters.Count - 1; i >= 0; i--)
+                {
+                    if (options.Filters[i] is JsonNamedValidationFilter)
+                        options.Filters.RemoveAt(i);
+                }
+
+                options.Filters.Add(new JsonNamedValidationFilter(namingPolicy));
+            });
 
             return this;
         }
