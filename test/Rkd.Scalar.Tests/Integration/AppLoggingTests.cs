@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Rkd.Scalar.AppLogging;
+using Rkd.Scalar.Logging;
 using Rkd.Scalar.Tests.Helpers;
 
 namespace Rkd.Scalar.Tests.Integration
@@ -182,13 +183,13 @@ namespace Rkd.Scalar.Tests.Integration
         [InlineData("Authorization: Basic dXNlcjpwYXNzd29yZA==", "Authorization: Basic ***")]
         [InlineData("token expired at 10:00", "token expired at 10:00")]
         public void Redact_ShouldHideTheValuesOfCredentialsOnly(string text, string expected) =>
-            AppLogText.Redact(text).Should().Be(expected);
+            LogText.Redact(text).Should().Be(expected);
 
         [Fact]
         public void Cut_ShouldNotSplitASurrogatePair()
         {
-            AppLogText.Cut("ab😀cd", 3).Should().Be("ab…");
-            AppLogText.Cut("abc", 3).Should().Be("abc");
+            LogText.Cut("ab😀cd", 3).Should().Be("ab…");
+            LogText.Cut("abc", 3).Should().Be("abc");
         }
 
         [Fact]

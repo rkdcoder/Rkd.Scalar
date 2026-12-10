@@ -10,8 +10,23 @@ namespace Rkd.Scalar.Security.Jwt
     /// Caches the keys returned by <see cref="IJwtSigningKeyResolver"/> by <c>kid</c>, calls it once per unknown
     /// <c>kid</c> (concurrent requests share the lookup) and remembers the issuer each key is bound to.
     /// </summary>
-    internal sealed partial class JwtSigningKeyCache
+    /// <remarks>
+    /// The <c>kid</c> comes from a token not validated yet, so the resolver is protected whatever the <c>kid</c>: at most
+    /// <see cref="JwtSigningKeyResolverOptions.MaxConcurrentLookups"/> lookups run at the same time, and after a failure of
+    /// the resolver the lookups pause for <see cref="FailurePause"/>. A token rejected for either reason is not
+    /// remembered: the same <c>kid</c> is looked up again on the next request.
+    /// </remarks>
+    internal sealed partial class JwtSigningKeyCache : IDisposable
     {
+        /// <summary>How long a lookup waits for a free slot before the token is rejected.</summary>
+        internal static readonly TimeSpan SlotWait = TimeSpan.FromSeconds(2);
+
+        /// <summary>How long the lookups pause after the resolver failed.</summary>
+        internal static readonly TimeSpan FailurePause = TimeSpan.FromSeconds(5);
+
+        /// <summary>Minimum interval between two warnings about the protections above.</summary>
+        private static readonly TimeSpan WarningInterval = TimeSpan.FromSeconds(30);
+
         private const int MaxEntries = 10_000;
 
         private readonly ConcurrentDictionary<string, Entry> _entries = new(StringComparer.Ordinal);
@@ -28,6 +43,14 @@ namespace Rkd.Scalar.Security.Jwt
 
         private readonly ILogger<JwtSigningKeyCache> _logger;
 
+        private readonly SemaphoreSlim _slots;
+
+        private long _pausedUntilTicks;
+
+        private long _lastBusyWarningTicks;
+
+        private long _lastPausedWarningTicks;
+
         public JwtSigningKeyCache(
             IServiceScopeFactory scopeFactory,
             JwtSigningKeyResolverOptions options,
@@ -38,6 +61,7 @@ namespace Rkd.Scalar.Security.Jwt
             _options = options;
             _logger = logger;
             _time = time ?? TimeProvider.System;
+            _slots = new SemaphoreSlim(Math.Max(1, options.MaxConcurrentLookups));
         }
 
         public async Task<IReadOnlyList<SecurityKey>> GetKeysAsync(JwtSigningKeyContext context, CancellationToken cancellationToken)
@@ -73,8 +97,27 @@ namespace Rkd.Scalar.Security.Jwt
             return !isResolved || !requireBoundIssuer;
         }
 
+        public void Dispose() => _slots.Dispose();
+
         private async Task<Entry> ResolveAsync(JwtSigningKeyContext context)
         {
+            // A key store that just failed is left alone for a moment, instead of being called by every request.
+            if (_time.GetUtcNow().UtcTicks < Interlocked.Read(ref _pausedUntilTicks))
+            {
+                if (ShouldWarn(ref _lastPausedWarningTicks))
+                    LogLookupsPaused(_logger, FailurePause.TotalSeconds);
+
+                return Rejected();
+            }
+
+            if (!await _slots.WaitAsync(SlotWait))
+            {
+                if (ShouldWarn(ref _lastBusyWarningTicks))
+                    LogLookupsBusy(_logger, _options.MaxConcurrentLookups, context.KeyId);
+
+                return Rejected();
+            }
+
             IReadOnlyList<JwtSigningKey> resolved;
 
             try
@@ -87,8 +130,13 @@ namespace Rkd.Scalar.Security.Jwt
             catch (Exception exception)
             {
                 // A failing key store must not turn every request into a 500: the token is rejected (401).
-                LogResolverFailed(_logger, exception, context.KeyId);
-                return new Entry([], _time.GetUtcNow());
+                Interlocked.Exchange(ref _pausedUntilTicks, (_time.GetUtcNow() + FailurePause).UtcTicks);
+                LogResolverFailed(_logger, exception, context.KeyId, FailurePause.TotalSeconds);
+                return Rejected();
+            }
+            finally
+            {
+                _slots.Release();
             }
 
             var now = _time.GetUtcNow();
@@ -120,6 +168,17 @@ namespace Rkd.Scalar.Security.Jwt
             return entry;
         }
 
+        /// <summary>No keys, and not cached: the token is rejected and the next request looks the <c>kid</c> up again.</summary>
+        private Entry Rejected() => new([], _time.GetUtcNow());
+
+        private bool ShouldWarn(ref long lastTicks)
+        {
+            var now = _time.GetUtcNow().UtcTicks;
+            var last = Interlocked.Read(ref lastTicks);
+
+            return now - last >= WarningInterval.Ticks && Interlocked.CompareExchange(ref lastTicks, now, last) == last;
+        }
+
         private void Trim(DateTimeOffset now)
         {
             foreach (var (key, entry) in _entries)
@@ -131,10 +190,16 @@ namespace Rkd.Scalar.Security.Jwt
 
         private sealed record Entry(IReadOnlyList<SecurityKey> Keys, DateTimeOffset ExpiresAt);
 
-        [LoggerMessage(EventId = 20, Level = LogLevel.Error, Message = "The JWT signing key resolver failed for kid '{KeyId}'; the token was rejected.")]
-        private static partial void LogResolverFailed(ILogger logger, Exception exception, string? keyId);
+        [LoggerMessage(EventId = 20, Level = LogLevel.Error, Message = "The JWT signing key resolver failed for kid '{KeyId}'; the token was rejected and the lookups pause for {PauseSeconds} s.")]
+        private static partial void LogResolverFailed(ILogger logger, Exception exception, string? keyId, double pauseSeconds);
 
         [LoggerMessage(EventId = 21, Level = LogLevel.Warning, Message = "No JWT signing key found for kid '{KeyId}' (issuer '{Issuer}'); the token was rejected.")]
         private static partial void LogUnknownKey(ILogger logger, string? keyId, string? issuer);
+
+        [LoggerMessage(EventId = 22, Level = LogLevel.Warning, Message = "Tokens with a kid not in the cache are being rejected: the JWT signing key resolver failed and the lookups pause for {PauseSeconds} s after each failure.")]
+        private static partial void LogLookupsPaused(ILogger logger, double pauseSeconds);
+
+        [LoggerMessage(EventId = 23, Level = LogLevel.Warning, Message = "Tokens with a kid not in the cache are being rejected (kid '{KeyId}'): {MaxConcurrentLookups} lookups of the JWT signing key resolver are already running (MaxConcurrentLookups). Many tokens with unknown kid values, or a slow key store.")]
+        private static partial void LogLookupsBusy(ILogger logger, int maxConcurrentLookups, string? keyId);
     }
 }

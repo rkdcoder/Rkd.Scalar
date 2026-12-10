@@ -523,7 +523,7 @@ namespace Rkd.Scalar
         /// Keys configured in <see cref="JwtOptions"/> keep working.
         /// </summary>
         /// <typeparam name="TResolver">Your resolver, registered as scoped (it may use a <c>DbContext</c>).</typeparam>
-        /// <param name="configure">Cache durations.</param>
+        /// <param name="configure">Cache durations and the limit of concurrent lookups.</param>
         /// <returns>The current <see cref="RkdScalarBuilder"/> instance.</returns>
         /// <remarks>
         /// When the resolver is the only key source (no <c>Secret</c>, public key or <c>Authority</c>), call it before
@@ -537,6 +537,9 @@ namespace Rkd.Scalar
 
             if (options.KeyCacheDuration < TimeSpan.Zero || options.UnknownKeyCacheDuration < TimeSpan.Zero)
                 throw new ArgumentOutOfRangeException(nameof(configure), "Cache durations cannot be negative.");
+
+            if (options.MaxConcurrentLookups < 1)
+                throw new ArgumentOutOfRangeException(nameof(configure), "MaxConcurrentLookups must be at least 1.");
 
             Services.RemoveAll<IJwtSigningKeyResolver>();
             Services.AddScoped<IJwtSigningKeyResolver, TResolver>();

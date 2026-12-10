@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Rkd.Scalar.Logging;
 
 namespace Rkd.Scalar.AppLogging
 {
@@ -68,7 +69,10 @@ namespace Rkd.Scalar.AppLogging
                 SingleReader = false,
                 SingleWriter = false,
                 FullMode = BoundedChannelFullMode.DropWrite
-            });
+            },
+            // With DropWrite, TryWrite returns true also when the queue is full and the entry is dropped: only this
+            // callback sees the drop.
+            _ => Interlocked.Increment(ref _dropped));
 
             lock (ActiveGate)
                 ActivePipelines.Add(this);
@@ -149,13 +153,13 @@ namespace Rkd.Scalar.AppLogging
                 Category = category,
                 EventId = eventId.Id,
                 EventName = eventId.Name,
-                Message = AppLogText.Cut(AppLogText.Redact(message ?? string.Empty), Options.MaxMessageLength),
+                Message = LogText.Cut(LogText.Redact(message ?? string.Empty), Options.MaxMessageLength),
                 TraceId = Activity.Current?.Id
             };
 
             if (exception is not null)
             {
-                entry.Exception = AppLogText.Cut(AppLogText.Redact(SafeToString(exception)), Options.MaxExceptionLength);
+                entry.Exception = LogText.Cut(LogText.Redact(LogText.ToText(exception)), Options.MaxExceptionLength);
                 entry.ExceptionType = exception.GetType().FullName;
             }
 
@@ -173,7 +177,7 @@ namespace Rkd.Scalar.AppLogging
                 foreach (var (key, value) in pairs)
                 {
                     if (key == OriginalFormat)
-                        entry.MessageTemplate = value is string template ? AppLogText.Redact(template) : null;
+                        entry.MessageTemplate = value is string template ? LogText.Redact(template) : null;
                     else if (entry.Properties.Count < MaxProperties)
                         entry.Properties[key] = Simplify(value);
                 }
@@ -201,7 +205,7 @@ namespace Rkd.Scalar.AppLogging
 
                 entry.TraceId ??= context.TraceIdentifier;
                 entry.RequestMethod = context.Request.Method;
-                entry.RequestPath = AppLogText.Cut(context.Request.PathBase.Add(context.Request.Path).Value, 2_048);
+                entry.RequestPath = LogText.Cut(context.Request.PathBase.Add(context.Request.Path).Value, 2_048);
                 entry.UserName = FindClaim(context.User, Options.UserNameClaimTypes);
             }
             catch
@@ -232,30 +236,18 @@ namespace Rkd.Scalar.AppLogging
                 return value switch
                 {
                     null => null,
-                    string text => AppLogText.Cut(AppLogText.Redact(text), MaxPropertyLength),
+                    string text => LogText.Cut(LogText.Redact(text), MaxPropertyLength),
                     bool or byte or sbyte or short or ushort or int or uint or long or ulong or decimal => value,
                     double number when double.IsFinite(number) => number,
                     float number when float.IsFinite(number) => number,
                     DateTime date => date.ToString("O", CultureInfo.InvariantCulture),
                     DateTimeOffset date => date.ToString("O", CultureInfo.InvariantCulture),
-                    _ => AppLogText.Cut(AppLogText.Redact(Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty), MaxPropertyLength)
+                    _ => LogText.Cut(LogText.Redact(Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty), MaxPropertyLength)
                 };
             }
             catch
             {
                 return value?.GetType().FullName;
-            }
-        }
-
-        private static string SafeToString(Exception exception)
-        {
-            try
-            {
-                return exception.ToString();
-            }
-            catch
-            {
-                return $"{exception.GetType().FullName}: {exception.Message}";
             }
         }
 
@@ -319,6 +311,7 @@ namespace Rkd.Scalar.AppLogging
 
         internal void Enqueue(AppLogEntry entry)
         {
+            // False only once the queue is completed: the entry is lost too.
             if (!_channel.Writer.TryWrite(entry))
                 Interlocked.Increment(ref _dropped);
         }

@@ -722,7 +722,9 @@ problem `code`, e.g. `CUSTOMER_NOT_FOUND`), `Exception` (unhandled 5xx only), `U
 - **Shutdown**: queued entries are written when the application stops (`ShutdownTimeout`, 5 s).
 - **Redaction**: `Authorization` keeps only its scheme (`Bearer [REDACTED]`); `Cookie`, `X-API-Key` and the
   `WithApiKeyAuth` header are redacted, as the query parameters `access_token`, `token`, `api_key`, `password`…
-  Bodies of `SensitivePaths` and of the `WithJwtLoginEndpoint` route are never stored.
+  of the request and of its `Referer`. Credentials in the exception (`Password=` of a connection string,
+  `client_secret`, `Bearer …`) are redacted as in the application log. Bodies of `SensitivePaths` and of the
+  `WithJwtLoginEndpoint` route are never stored. Captured bytes are cleared before their buffer is reused.
 - **Scalar UI and OpenAPI documents** are not logged (`ExcludeDocumentation`).
 
 ## Sensitive endpoints
@@ -737,8 +739,9 @@ public ApiKeyCreated CreateKey(int id) => ...;
 app.MapPost("/systems/{id}/keys", CreateKey).WithSensitiveHttpLog();   // minimal API (or a MapGroup)
 ```
 
-The endpoint is known only after routing, so the captured bodies are discarded before the entry is queued: they
-never reach a sink.
+The endpoint is known only after routing, which runs before the application reads the request body and writes the
+response: the capture checks the endpoint at that moment, so these bodies are not even kept in memory. If something
+read the body before routing, what was captured is discarded: it never reaches a sink.
 
 ## Bodies only of failed requests
 
@@ -1426,7 +1429,15 @@ builder.AddRkdScalar()
 - **Cached** by `kid` for `KeyCacheDuration` (10 min); returning every active key at once also works — each is
   cached by its own `kid`.
 - **Rotation**: a token with an unknown `kid` triggers a new lookup before being validated. The same unknown `kid`
-  is not looked up again for `UnknownKeyCacheDuration` (30 s), protecting the store from random `kid`s.
+  is not looked up again for `UnknownKeyCacheDuration` (30 s).
+- **Protected store**: the `kid` comes from a token not validated yet, so the store is protected whatever the `kid`.
+  - At most `MaxConcurrentLookups` (4) lookups run at the same time. A lookup waits up to 2 s for a free slot, then
+    the token is rejected (401) without calling the resolver. Cached keys never wait.
+  - After a failure of the resolver, the lookups pause for 5 s instead of hitting a store that is down on every
+    request.
+  - A token the validation rejects anyway (`iss` out of `Jwt:Issuer`, an algorithm out of `Jwt:Algorithm`, expired)
+    is never looked up.
+  - A token rejected by these protections is not remembered: the same `kid` is looked up again on the next request.
 - **Issuer binding**: a key with `issuer` only validates tokens whose `iss` is that issuer, so a service cannot
   sign on behalf of another one. `Jwt:Issuer` may be omitted only when the resolver is the only key source; then
   every resolved key must have an issuer.
@@ -1439,6 +1450,7 @@ builder.AddRkdScalar()
 {
     o.KeyCacheDuration = TimeSpan.FromMinutes(30);
     o.UnknownKeyCacheDuration = TimeSpan.FromSeconds(10);
+    o.MaxConcurrentLookups = 8;
 })
 ```
 
