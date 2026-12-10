@@ -4,6 +4,51 @@ All notable changes to this project are documented here.
 The project follows [Semantic Versioning](https://semver.org/): public APIs are never
 removed or changed in a breaking way within a major version (enforced by package validation).
 
+## 2.15.0
+
+### Fixed
+
+- **The HTTP log and the application log now count the entries dropped when their queue is full.**
+  - Both queues drop new entries when full (`BoundedChannelFullMode.DropWrite`). In that mode `TryWrite` also
+    answers `true` when it drops the entry, so the count stayed at zero.
+  - The warnings "… entries were dropped because the queue was full" (event ids 32 and 62) were therefore never
+    logged, exactly when the sinks could not keep up. Now every dropped entry is counted.
+- **The exception in the HTTP log is redacted like in the application log.** It was stored as it was: a
+  connection string (`Password=…`), a `client_secret` or a `Bearer …` credential in its message reached the log
+  table. The same redaction as the application log now applies, with `[REDACTED]` as the marker.
+- **The `Referer` of the HTTP log is redacted.**
+  - The page the request came from may carry a token in its query string (`?access_token=…`).
+  - The `RedactedQueryParameters` of the request now also apply to the `Referer` (column and request header), and
+    its fragment is dropped (browsers never send it).
+  - A `Referer` in `RedactedHeaders` is still fully redacted.
+
+### Added
+
+- **The JWT signing key resolver is protected from tokens with random `kid` values.** The `kid` comes from a
+  token not validated yet. Before, the cache of unknown `kid`s only stopped the same `kid` from being looked up
+  again, so every new `kid` became one more concurrent query to the key store.
+  - `JwtSigningKeyResolverOptions.MaxConcurrentLookups` (4): lookups running at the same time, whatever the `kid`. A
+    lookup waits up to 2 s for a free slot. After that, the token is rejected (401) without calling the resolver.
+    Cached keys never wait.
+  - After a failure of the resolver, the lookups pause for 5 s. Before, a key store that was down was called (and
+    logged an error) on every request.
+  - A token the validation rejects anyway (issuer out of `ValidIssuer`/`ValidIssuers`, algorithm out of
+    `ValidAlgorithms`, expired beyond the clock skew) no longer reaches the resolver. With your own validators or
+    issuers from an `Authority`'s configuration, these checks are left to the validation.
+  - A token rejected by these protections is not remembered: a valid `kid` works on the next request.
+  - New warnings (event ids 22 and 23, at most one every 30 s) say when tokens are rejected for these reasons.
+    Event id 20 also says how long the lookups pause.
+
+### Changed
+
+- **Bodies of sensitive endpoints are not even kept in memory.** A `[SensitiveHttpLog]` / `WithSensitiveHttpLog()`
+  endpoint is known only after routing. Its bodies were captured and then discarded. Now the capture checks the
+  endpoint when the body is read or written, and keeps nothing. What was captured before routing is still
+  discarded.
+- Captured bodies are cleared before their buffer goes back to the `ArrayPool`.
+- Public API only added (`JwtSigningKeyResolverOptions.MaxConcurrentLookups`). Package validation compares every
+  package with 2.14.0.
+
 ## 2.14.0
 
 ### Added

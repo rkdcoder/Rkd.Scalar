@@ -42,7 +42,11 @@ namespace Rkd.Scalar.Security.Jwt
             }
 
             var issuer = jwt.TryGetPayloadValue<string>(JwtRegisteredClaimNames.Iss, out var iss) ? iss : null;
-            var resolved = await _keys.GetKeysAsync(new JwtSigningKeyContext(jwt.Kid, issuer, jwt.Alg), CancellationToken.None);
+
+            // A token the validation rejects anyway does not reach the key store.
+            IReadOnlyList<SecurityKey> resolved = FailsCheapChecks(jwt, issuer, validationParameters)
+                ? []
+                : await _keys.GetKeysAsync(new JwtSigningKeyContext(jwt.Kid, issuer, jwt.Alg), CancellationToken.None);
 
             var parameters = validationParameters.Clone();
             var configured = new List<SecurityKey>();
@@ -68,6 +72,44 @@ namespace Rkd.Scalar.Security.Jwt
             };
 
             return await base.ValidateTokenAsync(token, parameters);
+        }
+
+        /// <summary>
+        /// Whether the validation rejects <paramref name="jwt"/> whatever its key: an algorithm out of
+        /// <c>ValidAlgorithms</c>, an issuer out of <c>ValidIssuer</c>/<c>ValidIssuers</c>, an expired token. Only the
+        /// default checks are repeated; with your own validator (or issuers from a configuration manager) the check is
+        /// left to the validation.
+        /// </summary>
+        internal static bool FailsCheapChecks(JsonWebToken jwt, string? issuer, TokenValidationParameters parameters)
+        {
+            if (parameters.AlgorithmValidator is null &&
+                parameters.ValidAlgorithms is { } algorithms && algorithms.Any() &&
+                !algorithms.Contains(jwt.Alg, StringComparer.Ordinal))
+            {
+                return true;
+            }
+
+            if (parameters.ValidateIssuer &&
+                parameters.IssuerValidator is null &&
+                parameters.IssuerValidatorUsingConfiguration is null &&
+                parameters.ConfigurationManager is null)
+            {
+                var validIssuers = (parameters.ValidIssuers ?? []).Append(parameters.ValidIssuer)
+                    .Where(valid => !string.IsNullOrEmpty(valid))
+                    .ToList();
+
+                // A trailing slash is tolerated: never stricter than the validation.
+                if (validIssuers.Count > 0 &&
+                    (issuer is null || !validIssuers.Any(valid => string.Equals(valid!.TrimEnd('/'), issuer.TrimEnd('/'), StringComparison.Ordinal))))
+                {
+                    return true;
+                }
+            }
+
+            return parameters.ValidateLifetime &&
+                   parameters.LifetimeValidator is null &&
+                   jwt.ValidTo != DateTime.MinValue &&
+                   DateTime.UtcNow - jwt.ValidTo > parameters.ClockSkew;
         }
     }
 }

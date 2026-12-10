@@ -18,13 +18,17 @@ namespace Rkd.Scalar.HttpLogging
                 SingleReader = true,
                 SingleWriter = false,
                 FullMode = BoundedChannelFullMode.DropWrite
-            });
+            },
+            // With DropWrite, TryWrite returns true also when the queue is full and the entry is dropped: only this
+            // callback sees the drop.
+            _ => Interlocked.Increment(ref _dropped));
         }
 
         public ChannelReader<HttpLogEntry> Reader => _channel.Reader;
 
         public void Enqueue(HttpLogEntry entry)
         {
+            // False only once the queue is completed: the entry is lost too.
             if (!_channel.Writer.TryWrite(entry))
                 Interlocked.Increment(ref _dropped);
         }

@@ -4,10 +4,13 @@ using System.Text;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Primitives;
 using Rkd.Scalar.Infrastructure;
+using Rkd.Scalar.Logging;
 
 namespace Rkd.Scalar.HttpLogging
 {
@@ -77,10 +80,12 @@ namespace Rkd.Scalar.HttpLogging
             CapturingRequestStream? requestCapture = null;
             Stream? originalRequestBody = null;
 
+            // The endpoint is only known after routing: the captures check its metadata when the body is read or written,
+            // so the body of a sensitive endpoint is not even kept in memory.
             if (_options.CaptureRequestBody && !sensitive && IsText(context.Request.ContentType))
             {
                 originalRequestBody = context.Request.Body;
-                requestCapture = new CapturingRequestStream(originalRequestBody, _options.MaxBodyBytes);
+                requestCapture = new CapturingRequestStream(originalRequestBody, _options.MaxBodyBytes, () => IsSensitiveEndpoint(context));
                 context.Request.Body = requestCapture;
             }
 
@@ -94,7 +99,7 @@ namespace Rkd.Scalar.HttpLogging
                 responseCapture = new CapturingResponseBody(
                     originalResponseBody,
                     captureText ? _options.MaxBodyBytes : 0,
-                    () => captureText && IsText(context.Response.ContentType));
+                    () => captureText && IsText(context.Response.ContentType) && !IsSensitiveEndpoint(context));
 
                 context.Features.Set<IHttpResponseBodyFeature>(responseCapture);
             }
@@ -165,8 +170,8 @@ namespace Rkd.Scalar.HttpLogging
             if (_options.Filter is not null && !_options.Filter(context))
                 return null;
 
-            // The endpoint is only known after routing: its metadata can still keep the bodies out of the entry.
-            sensitive |= context.GetEndpoint()?.Metadata.GetMetadata<ISensitiveHttpLogMetadata>() is not null;
+            // Also when something read the body before routing: the bodies stay out of the entry.
+            sensitive |= IsSensitiveEndpoint(context);
 
             var exception = unhandled ?? HttpLogItems.GetException(context);
             var connection = context.Connection;
@@ -182,13 +187,14 @@ namespace Rkd.Scalar.HttpLogging
                 Host = request.Host.HasValue ? request.Host.Value : null,
                 PathBase = request.PathBase.HasValue ? request.PathBase.Value : null,
                 Path = request.Path.Value ?? string.Empty,
-                QueryString = RedactQuery(request),
+                QueryString = request.QueryString.HasValue ? RedactQuery(request.Query, request.QueryString.Value!) : null,
                 RoutePattern = (context.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText,
                 Protocol = request.Protocol,
                 StatusCode = statusCode,
                 IsSuccess = statusCode < 400,
                 ErrorCode = HttpLogItems.GetErrorCode(context),
-                Exception = exception is null ? null : Truncate(exception.ToString(), MaxExceptionLength),
+                // The message of an exception may carry a connection string or a token, as in the application log.
+                Exception = exception is null ? null : LogText.Cut(LogText.Redact(LogText.ToText(exception), Redacted), MaxExceptionLength),
                 UserName = FindClaim(context.User, _options.UserNameClaimTypes),
                 UserId = FindClaim(context.User, _options.UserIdClaimTypes),
                 ClientIp = connection.RemoteIpAddress?.ToString(),
@@ -197,7 +203,7 @@ namespace Rkd.Scalar.HttpLogging
                 LocalPort = connection.LocalPort == 0 ? null : connection.LocalPort,
                 ConnectionId = connection.Id,
                 UserAgent = request.Headers.UserAgent.ToString() is { Length: > 0 } agent ? agent : null,
-                Referer = request.Headers.Referer.ToString() is { Length: > 0 } referer ? referer : null,
+                Referer = request.Headers.Referer.ToString() is { Length: > 0 } referer ? RedactHeader("Referer", referer) : null,
                 Locale = request.Headers.AcceptLanguage.ToString() is { Length: > 0 } locale ? locale : null,
                 RequestContentType = request.ContentType,
                 RequestContentLength = request.ContentLength,
@@ -278,10 +284,16 @@ namespace Rkd.Scalar.HttpLogging
             return false;
         }
 
+        private static bool IsSensitiveEndpoint(HttpContext context) =>
+            context.GetEndpoint()?.Metadata.GetMetadata<ISensitiveHttpLogMetadata>() is not null;
+
         private string RedactHeader(string name, string value)
         {
             if (!_redactedHeaders.Contains(name))
-                return value;
+            {
+                // The page the request came from: its query string may carry a token, like the one of the request.
+                return name.Equals("Referer", StringComparison.OrdinalIgnoreCase) ? RedactUrl(value) : value;
+            }
 
             // Authorization keeps its scheme ("Bearer [REDACTED]"), useful to tell the authentication used.
             if (name.Equals("Authorization", StringComparison.OrdinalIgnoreCase) ||
@@ -294,17 +306,36 @@ namespace Rkd.Scalar.HttpLogging
             return Redacted;
         }
 
-        private string? RedactQuery(HttpRequest request)
+        /// <summary>
+        /// <paramref name="url"/> with the values of <see cref="RkdHttpLoggingOptions.RedactedQueryParameters"/> redacted
+        /// and without its fragment, which browsers never send.
+        /// </summary>
+        internal string RedactUrl(string url)
         {
-            if (!request.QueryString.HasValue)
-                return null;
+            var hash = url.IndexOf('#');
 
-            if (!request.Query.Keys.Any(_options.RedactedQueryParameters.Contains))
-                return request.QueryString.Value;
+            if (hash >= 0)
+                url = url[..hash];
+
+            var question = url.IndexOf('?');
+
+            if (question < 0 || question == url.Length - 1)
+                return url;
+
+            var query = url[question..];
+
+            return string.Concat(url.AsSpan(0, question), RedactQuery(QueryHelpers.ParseQuery(query), query));
+        }
+
+        /// <summary><paramref name="original"/> (with its <c>?</c>), rebuilt only when it has a parameter to redact.</summary>
+        private string RedactQuery(IEnumerable<KeyValuePair<string, StringValues>> query, string original)
+        {
+            if (!query.Any(parameter => _options.RedactedQueryParameters.Contains(parameter.Key)))
+                return original;
 
             var builder = new StringBuilder("?");
 
-            foreach (var (key, values) in request.Query)
+            foreach (var (key, values) in query)
             {
                 var redact = _options.RedactedQueryParameters.Contains(key);
 
@@ -350,9 +381,6 @@ namespace Rkd.Scalar.HttpLogging
                    mediaType.Equals("application/javascript", StringComparison.OrdinalIgnoreCase) ||
                    mediaType.Equals("application/graphql", StringComparison.OrdinalIgnoreCase);
         }
-
-        private static string Truncate(string value, int maxLength) =>
-            value.Length <= maxLength ? value : value[..maxLength];
 
         [LoggerMessage(EventId = 34, Level = LogLevel.Debug, Message = "The HTTP log entry of {Path} could not be created.")]
         private static partial void LogCaptureFailed(ILogger logger, Exception exception, PathString path);

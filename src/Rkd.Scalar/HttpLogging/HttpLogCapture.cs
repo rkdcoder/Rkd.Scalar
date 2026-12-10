@@ -6,7 +6,8 @@ using Microsoft.AspNetCore.Http.Features;
 namespace Rkd.Scalar.HttpLogging
 {
     /// <summary>
-    /// Keeps the first <c>limit</c> bytes that go through a stream. Nothing is buffered beyond that.
+    /// Keeps the first <c>limit</c> bytes that go through a stream. Nothing is buffered beyond that. The bytes may be
+    /// credentials or personal data: they are cleared before the buffer goes back to the pool.
     /// </summary>
     internal sealed class BoundedCapture
     {
@@ -15,6 +16,8 @@ namespace Rkd.Scalar.HttpLogging
         private byte[]? _buffer;
 
         private int _count;
+
+        private bool _disabled;
 
         public BoundedCapture(int limit)
         {
@@ -29,7 +32,7 @@ namespace Rkd.Scalar.HttpLogging
         {
             Total += data.Length;
 
-            if (data.IsEmpty || Truncated)
+            if (data.IsEmpty || Truncated || _disabled)
                 return;
 
             var available = _limit - _count;
@@ -43,7 +46,7 @@ namespace Rkd.Scalar.HttpLogging
                 {
                     var larger = ArrayPool<byte>.Shared.Rent(Math.Min(_limit, Math.Max(_buffer.Length * 2, _count + take)));
                     _buffer.AsSpan(0, _count).CopyTo(larger);
-                    ArrayPool<byte>.Shared.Return(_buffer);
+                    Return(_buffer, _count);
                     _buffer = larger;
                 }
 
@@ -62,8 +65,7 @@ namespace Rkd.Scalar.HttpLogging
                 return null;
 
             var text = Encoding.UTF8.GetString(_buffer, 0, _count);
-            ArrayPool<byte>.Shared.Return(_buffer);
-            _buffer = null;
+            Release();
 
             return text;
         }
@@ -74,19 +76,41 @@ namespace Rkd.Scalar.HttpLogging
             if (_buffer is null)
                 return;
 
-            ArrayPool<byte>.Shared.Return(_buffer);
+            Return(_buffer, _count);
             _buffer = null;
+            _count = 0;
+        }
+
+        /// <summary>Discards what was captured and keeps nothing more: only <see cref="Total"/> still counts.</summary>
+        public void Disable()
+        {
+            _disabled = true;
+            Release();
+        }
+
+        private static void Return(byte[] buffer, int count)
+        {
+            buffer.AsSpan(0, count).Clear();
+            ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 
-    /// <summary>Request body wrapper: captures what the application reads.</summary>
+    /// <summary>
+    /// Request body wrapper: captures what the application reads, until <c>isSensitive</c> says the body must not be
+    /// kept (the endpoint, known only after routing, is sensitive). What was captured until then is discarded.
+    /// </summary>
     internal sealed class CapturingRequestStream : Stream
     {
         private readonly Stream _inner;
 
-        public CapturingRequestStream(Stream inner, int limit)
+        private readonly Func<bool> _isSensitive;
+
+        private bool _stopped;
+
+        public CapturingRequestStream(Stream inner, int limit, Func<bool> isSensitive)
         {
             _inner = inner;
+            _isSensitive = isSensitive;
             Capture = new BoundedCapture(limit);
         }
 
@@ -109,15 +133,26 @@ namespace Rkd.Scalar.HttpLogging
         public override int Read(byte[] buffer, int offset, int count)
         {
             var read = _inner.Read(buffer, offset, count);
-            Capture.Append(buffer.AsSpan(offset, read));
+            Observe(buffer.AsSpan(offset, read));
             return read;
         }
 
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
             var read = await _inner.ReadAsync(buffer, cancellationToken);
-            Capture.Append(buffer.Span[..read]);
+            Observe(buffer.Span[..read]);
             return read;
+        }
+
+        private void Observe(ReadOnlySpan<byte> data)
+        {
+            if (!_stopped && _isSensitive())
+            {
+                _stopped = true;
+                Capture.Disable();
+            }
+
+            Capture.Append(data);
         }
 
         public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
