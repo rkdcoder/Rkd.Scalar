@@ -4,6 +4,24 @@ All notable changes to this project are documented here.
 The project follows [Semantic Versioning](https://semver.org/): public APIs are never
 removed or changed in a breaking way within a major version (enforced by package validation).
 
+## 2.15.1
+
+### Security
+
+- **`Microsoft.Bcl.Cryptography` 10.0.2 → 10.0.16: [CVE-2026-128145](https://github.com/advisories/GHSA-jhxf-6qff-p2jg)
+  (denial of service, high).** It comes from `Microsoft.IdentityModel.Tokens`, and the latest version (8.25.0) still
+  asks for the vulnerable one. `Rkd.Scalar.Abstractions` now references the fixed version directly, so every package
+  except `Rkd.Scalar.Errors` (which never had it) gets it. The `NU1903` restore warning is gone.
+- `Microsoft.AspNetCore.Authentication.JwtBearer`, `Microsoft.AspNetCore.OpenApi`,
+  `Microsoft.Extensions.Configuration.Binder` and `System.Security.Cryptography.Pkcs` 10.0.15 → 10.0.16, the .NET
+  release with the same fix. Update the .NET runtime or Hosting Bundle of the servers to 10.0.16 too: the shared
+  framework is not updated by a package.
+
+### Changed
+
+- `Microsoft.IdentityModel.Tokens` 8.19.2 → 8.25.0; `Microsoft.Extensions.Logging.Abstractions` 8.0.0 → 8.0.3.
+- No change in the public API. Package validation compares every package with 2.15.0.
+
 ## 2.15.0
 
 ### Fixed
