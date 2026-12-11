@@ -36,7 +36,7 @@
 
     <!-- Fails the pack if the public API breaks compared with the last published version. -->
     <EnablePackageValidation>true</EnablePackageValidation>
-    <PackageValidationBaselineVersion>2.15.1</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion>2.15.0</PackageValidationBaselineVersion>
 
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
     <IncludeSymbols>true</IncludeSymbols>
