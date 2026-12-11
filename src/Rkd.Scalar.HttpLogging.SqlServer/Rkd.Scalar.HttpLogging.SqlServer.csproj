@@ -7,7 +7,7 @@
     <RootNamespace>Rkd.Scalar</RootNamespace>
 
     <PackageId>Rkd.Scalar.HttpLogging.SqlServer</PackageId>
-    <Version>2.15.0</Version>
+    <Version>2.15.1</Version>
     <Authors>Rodrigo Kmiecik</Authors>
     <Company>rkd.com.br</Company>
     <Product>Rkd.Scalar</Product>
@@ -34,7 +34,7 @@
 
     <!-- Fails the pack if the public API breaks compared with the last published version. -->
     <EnablePackageValidation>true</EnablePackageValidation>
-    <PackageValidationBaselineVersion>2.14.0</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion>2.15.0</PackageValidationBaselineVersion>
 
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
@@ -42,8 +42,8 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.SqlClient" Version="7.1.2" />
-    <!-- Overrides the 9.0.18 brought by Microsoft.Data.SqlClient 7.1.1, vulnerable to CVE-2026-84008 and CVE-2026-70162 (denial of service). -->
-    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.15" />
+    <!-- Overrides the 9.0.x brought by Microsoft.Data.SqlClient. The 9.0.18 (SqlClient 7.1.1) is vulnerable to CVE-2026-84008 and CVE-2026-70162 (denial of service). -->
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
   </ItemGroup>
 
   <ItemGroup>

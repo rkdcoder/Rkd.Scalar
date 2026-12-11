@@ -7,7 +7,7 @@
     <RootNamespace>Rkd.Scalar</RootNamespace>
 
     <PackageId>Rkd.Scalar.Abstractions</PackageId>
-    <Version>2.15.0</Version>
+    <Version>2.15.1</Version>
     <Authors>Rodrigo Kmiecik</Authors>
     <Company>rkd.com.br</Company>
     <Product>Rkd.Scalar</Product>
@@ -34,7 +34,7 @@
 
     <!-- Fails the pack if the public API breaks compared with the last published version. -->
     <EnablePackageValidation>true</EnablePackageValidation>
-    <PackageValidationBaselineVersion>2.14.0</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion>2.15.0</PackageValidationBaselineVersion>
 
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
@@ -42,9 +42,11 @@
 
   <ItemGroup>
     <!-- SecurityKey of JwtSigningKey. No ASP.NET Core: the package works in any class library. -->
-    <PackageReference Include="Microsoft.IdentityModel.Tokens" Version="8.19.2" />
+    <PackageReference Include="Microsoft.IdentityModel.Tokens" Version="8.25.0" />
+    <!-- Overrides the 10.0.2 still brought by Microsoft.IdentityModel.Tokens 8.25.0, vulnerable to CVE-2026-128145 (denial of service). Every package gets it from here. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <!-- LogLevel of AppLogEntry (already a dependency of Microsoft.IdentityModel.Tokens). -->
-    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.3" />
   </ItemGroup>
 
   <ItemGroup>
