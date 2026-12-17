@@ -35,26 +35,55 @@ namespace Rkd.Scalar.Security.Jwt
             ClaimsIdentity identity,
             IEnumerable<Claim>? additionalClaims = null,
             CancellationToken cancellationToken = default) =>
-            CreateAsync(identity, additionalClaims, issuedAt => issuedAt.Add(_options.Expiration), cancellationToken);
+            CreateAsync(identity, additionalClaims, issuedAt => issuedAt.Add(_options.Expiration), _options.AllAudiences, cancellationToken);
 
         public Task<JwtToken> CreateTokenAsync(
             ClaimsIdentity identity,
             DateTimeOffset expiresAt,
             IEnumerable<Claim>? additionalClaims = null,
             CancellationToken cancellationToken = default) =>
-            CreateAsync(identity, additionalClaims, _ => expiresAt, cancellationToken);
+            CreateAsync(identity, additionalClaims, _ => expiresAt, _options.AllAudiences, cancellationToken);
 
         public Task<JwtToken> CreateTokenAsync(
             ClaimsIdentity identity,
             TimeSpan lifetime,
             IEnumerable<Claim>? additionalClaims = null,
             CancellationToken cancellationToken = default) =>
-            CreateAsync(identity, additionalClaims, issuedAt => issuedAt.Add(lifetime), cancellationToken);
+            CreateAsync(identity, additionalClaims, issuedAt => issuedAt.Add(lifetime), _options.AllAudiences, cancellationToken);
+
+        public Task<JwtToken> CreateTokenAsync(
+            ClaimsIdentity identity,
+            JwtTokenSettings settings,
+            CancellationToken cancellationToken = default)
+        {
+            if (settings is { Lifetime: not null, ExpiresAt: not null })
+                throw new ArgumentException(
+                    $"Use {nameof(JwtTokenSettings.Lifetime)} or {nameof(JwtTokenSettings.ExpiresAt)}, not both.", nameof(settings));
+
+            return CreateAsync(
+                identity,
+                settings.AdditionalClaims,
+                issuedAt => settings.ExpiresAt ?? issuedAt.Add(settings.Lifetime ?? _options.Expiration),
+                settings.Audiences is null ? _options.AllAudiences : Audiences(settings.Audiences),
+                cancellationToken);
+        }
+
+        /// <summary>Trimmed and without repetitions. Never empty: a token without <c>aud</c> could be accepted by any API.</summary>
+        private static IReadOnlyList<string> Audiences(IReadOnlyCollection<string> audiences)
+        {
+            if (audiences.Count == 0 || audiences.Any(string.IsNullOrWhiteSpace))
+                throw new ArgumentException(
+                    $"{nameof(JwtTokenSettings)}.{nameof(JwtTokenSettings.Audiences)} needs at least one audience and no blank values. " +
+                    "Leave it null to use the configured audiences.", "settings");
+
+            return audiences.Select(audience => audience.Trim()).Distinct(StringComparer.Ordinal).ToList();
+        }
 
         private async Task<JwtToken> CreateAsync(
             ClaimsIdentity identity,
             IEnumerable<Claim>? additionalClaims,
             Func<DateTimeOffset, DateTimeOffset> expiration,
+            IReadOnlyList<string> audiences,
             CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(identity);
@@ -70,7 +99,7 @@ namespace Rkd.Scalar.Security.Jwt
 
             var tokenId = claims.FirstOrDefault(c => c.Type == "jti")?.Value ?? Guid.NewGuid().ToString("N");
 
-            var payload = BuildPayload(claims, tokenId, issuedAt, expiresAt);
+            var payload = BuildPayload(claims, audiences, tokenId, issuedAt, expiresAt);
 
             string accessToken;
 
@@ -92,6 +121,7 @@ namespace Rkd.Scalar.Security.Jwt
 
         private string BuildPayload(
             IReadOnlyList<Claim> claims,
+            IReadOnlyList<string> audiences,
             string tokenId,
             DateTimeOffset issuedAt,
             DateTimeOffset expiresAt)
@@ -104,8 +134,6 @@ namespace Rkd.Scalar.Security.Jwt
 
                 if (!string.IsNullOrEmpty(_options.Issuer))
                     writer.WriteString("iss", _options.Issuer);
-
-                var audiences = _options.AllAudiences;
 
                 if (audiences.Count == 1)
                 {

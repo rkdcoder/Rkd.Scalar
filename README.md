@@ -1279,6 +1279,30 @@ A token issued by this application and also sent to another API carries both aud
 Issued tokens get `"aud": ["my-app", "ia.dataapi"]` (a plain string when there is only one) and this API accepts
 tokens for any of them. `aud` passed in `additionalClaims` is still ignored — use the option.
 
+### Audiences of one token
+
+A token that carries every audience is accepted by every API. To issue a token for only one of them (or to keep the
+tokens of two kinds of client apart in the same API), choose the audiences when issuing it:
+
+```json
+{ "Jwt": { "Audience": "my-api", "AdditionalAudiences": [ "my-admin" ], "PrivateKeyPath": "..." } }
+```
+
+```csharp
+var token = await tokens.CreateTokenAsync(identity, new JwtTokenSettings
+{
+    Audiences = ["my-admin"],              // "aud": "my-admin", only in this token
+    Lifetime = TimeSpan.FromMinutes(10)    // optional, or ExpiresAt; also AdditionalClaims
+}, cancellationToken);
+
+// This API accepts both audiences; the policies tell them apart.
+builder.Services.AddAuthorizationBuilder()
+    .AddPolicy("admin", p => p.RequireAuthenticatedUser().RequireClaim("aud", "my-admin"));
+```
+
+Calls without `Audiences` still carry all the configured ones: in an application that uses the policy above, issue
+**every** token with its own audience. With a custom `IJwtTokenService`, override this method to support it.
+
 ## Signing keys
 
 `JwtOptions` accepts exactly **one** key source:
@@ -1482,7 +1506,8 @@ builder.Services.AddHttpClient<DataApiClient>(c => c.BaseAddress = new Uri(dataA
 The other API must accept the user's tokens (same issuer and its audience in `AdditionalAudiences`).
 Requests that already have an `Authorization` header are sent unchanged. `RefreshBeforeExpiration` (default 1 min,
 never more than half the lifetime) controls the renewal, and `Lifetime` the validity of these tokens (default:
-`ExpirationInMinutes`): `o => o.Lifetime = TimeSpan.FromMinutes(5)`.
+`ExpirationInMinutes`): `o => o.Lifetime = TimeSpan.FromMinutes(5)`. `Audiences` restricts them to the called API, so the
+token is useless in the others: `o => o.Audiences.Add("ia.dataapi")`.
 
 ## Your own login endpoint (recommended for production)
 

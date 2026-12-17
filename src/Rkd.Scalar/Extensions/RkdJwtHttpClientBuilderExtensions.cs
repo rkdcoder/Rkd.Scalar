@@ -60,6 +60,9 @@ namespace Microsoft.Extensions.DependencyInjection
             if (options.Lifetime < TimeSpan.FromSeconds(1))
                 throw new ArgumentOutOfRangeException(nameof(configure), "Lifetime must be at least one second.");
 
+            if (options.Audiences.Any(string.IsNullOrWhiteSpace))
+                throw new ArgumentException("Audiences cannot have blank values.", nameof(configure));
+
             builder.Services.TryAddSingleton<RkdJwtTokenCache>();
 
             if (options.ForwardIncomingToken)
