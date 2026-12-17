@@ -4,6 +4,25 @@ All notable changes to this project are documented here.
 The project follows [Semantic Versioning](https://semver.org/): public APIs are never
 removed or changed in a breaking way within a major version (enforced by package validation).
 
+## 2.16.0
+
+### Added
+
+- **Audiences per token: `CreateTokenAsync(identity, new JwtTokenSettings { Audiences = ["my-admin"] })`.**
+  - Until now every issued token carried `Audience` and all `AdditionalAudiences`, so a token meant for one API (or
+    for one kind of client) was also accepted by all the others. Now each token can carry only the audience it is for.
+  - `JwtTokenSettings` also takes `Lifetime` or `ExpiresAt`, and `AdditionalClaims`. What is left out uses the
+    configured value.
+  - An empty list or a blank audience is refused: a token without `aud` is never issued.
+  - The audiences accepted when validating do not change: `Audience` and `AdditionalAudiences`.
+- **`RkdJwtTokenOptions.Audiences`** does the same for the service tokens of `AddRkdJwtToken`, per HTTP client.
+
+### Changed
+
+- Public API only added; tokens issued by the existing calls are the same. A custom `IJwtTokenService` keeps compiling
+  and working: it only needs to override the new method to support audiences per token (until then, asking for them
+  throws `NotSupportedException`). Package validation compares every package with 2.15.1.
+
 ## 2.15.1
 
 ### Security

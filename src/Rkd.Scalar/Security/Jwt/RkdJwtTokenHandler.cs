@@ -76,6 +76,18 @@ namespace Rkd.Scalar.Security.Jwt
 
             var identity = _identityFactory(_services);
 
+            if (_options.Audiences.Count > 0)
+            {
+                var settings = new JwtTokenSettings
+                {
+                    Audiences = [.. _options.Audiences],
+                    Lifetime = _options.Lifetime,
+                    AdditionalClaims = _options.AdditionalClaims
+                };
+
+                return tokens.CreateTokenAsync(identity, settings, cancellationToken);
+            }
+
             return _options.Lifetime is { } lifetime
                 ? tokens.CreateTokenAsync(identity, lifetime, _options.AdditionalClaims, cancellationToken)
                 : tokens.CreateTokenAsync(identity, _options.AdditionalClaims, cancellationToken);

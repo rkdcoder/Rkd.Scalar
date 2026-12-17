@@ -27,6 +27,13 @@ namespace Rkd.Scalar
         /// <remarks>The other API must accept those tokens (same issuer, and its audience — see <c>JwtOptions.AdditionalAudiences</c>).</remarks>
         public bool ForwardIncomingToken { get; set; }
 
+        /// <summary>
+        /// Audiences of the service tokens of this client (<c>aud</c>). Empty (the default) uses <c>JwtOptions.Audience</c>
+        /// and <c>AdditionalAudiences</c>. Set the audience of the called API so the token is useless in the others.
+        /// A custom <see cref="IJwtTokenService"/> must support audiences per token.
+        /// </summary>
+        public IList<string> Audiences { get; } = new List<string>();
+
         /// <summary>Extra claims written to the token (e.g. <c>scope</c>).</summary>
         public IList<Claim> AdditionalClaims { get; } = new List<Claim>();
     }
